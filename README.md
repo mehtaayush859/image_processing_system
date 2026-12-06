@@ -1,66 +1,359 @@
 # SightGuard
 
-**Guarding what AI models see.** SightGuard provides secure image ingestion, multimodal search, and agent tools hardened
-against prompt injection.
+SightGuard is a secure image-processing service that treats every uploaded image as hostile input. It exposes the
+same transform API over gRPC and REST, enforces authentication and resource limits before any pixel work, and
+decodes images inside a resource-limited sandbox process.
 
-> Status: milestone M1 (hardened core). The API offers authenticated image transforms over **gRPC and REST** on one
-> shared core. Search, the injection scanner and agent/MCP tools come in later milestones.
+The project began as a two-file gRPC image server. It is being rebuilt in milestones into a security-focused,
+AI-enabled image platform. The planned features are a pre-flight prompt-injection scanner for images sent to
+multimodal models, multimodal search, and agent tooling exposed over the Model Context Protocol (MCP).
 
-## What M1 does
+## Contents
 
-Transforms are flip, rotate (positive = clockwise), grayscale and resize, with an optional thumbnail. Every input is
-treated as hostile:
+- [Status](#status)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Security model](#security-model)
+- [Getting started](#getting-started)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [API reference](#api-reference)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [Roadmap](#roadmap)
 
-| Layer | Control |
-|---|---|
-| Boundary | API key (`Authorization: Bearer sg_…`) with scopes, checked before the body is parsed. Byte cap enforced before buffering. Strict schemas that reject unknown fields. |
-| Format gate | Magic bytes decide the format. Only JPEG, PNG and WebP reach Pillow (`formats=`). |
-| Cheap-first limits | Pixel count checked from the header. The op chain is **simulated** before any pixel work, so a 1×1 → 30000² "transform bomb" is rejected with 422 in under 0.2 s. |
-| Sandbox | Each request decodes in a fresh child process with CPU, memory (Linux) and file-write rlimits and a wall-clock kill. Concurrency is capped. |
-| Output | Re-encoded PNG with metadata (EXIF/GPS, ICC) stripped. Errors use stable codes and never leak library messages. |
-| Transport | Binds to loopback by default. Any other bind address requires TLS. One-line JSON logs that cannot be forged. |
+## Status
 
-## Quick start
+| Milestone | Scope | State |
+|---|---|---|
+| M0 | Packaging, strict tooling, CI, hardened container, characterization tests | Complete |
+| M1 | Hardened core service: gRPC and REST, sandbox, API keys, limits, CLI | Complete |
+| M2 | Postgres and pgvector storage, audit log, key revocation, rate limiting | Next |
+| M3 to M12 | Async ingestion, injection scanner, embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
-Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
+## Features
 
-```bash
-uv sync --frozen && make proto
-export SIGHTGUARD_API_KEY_PEPPER="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-uv run sightguard keys create --scope transform      # prints {"key": ..., "record": ...}
-export SIGHTGUARD_API_KEYS='[<record JSON>]'          # server stores only the HMAC record
-export SIGHTGUARD_API_KEY='<key>'                     # client side
+- **Image transforms:**
+  - Flip (horizontal or vertical).
+  - Rotate, where positive degrees are clockwise and the canvas expands to fit.
+  - Grayscale.
+  - Resize.
+  - An optional aspect-preserving thumbnail. The default is 256 x 256, and thumbnails are never upscaled.
+- **Two transports, one behaviour:** gRPC (`sightguard.v1.ImageService`) and REST (`POST /v1/transform`) share a
+  single application service. A contract test suite runs every case against both.
+- **Authentication and authorization:** API keys with scopes, stored only as peppered HMAC digests, with optional
+  expiry. Every endpoint denies access by default.
+- **Resource limits:**
+  - Byte, pixel and per-side limits.
+  - An operation-count limit.
+  - Per-request CPU, memory and wall-clock limits.
+  - A global concurrency cap.
+- **Safe output:** results are always re-encoded as PNG with metadata (EXIF, GPS, ICC profiles) removed. The original
+  bytes are never returned.
+- **Command-line client:** `sightguard transform` for image operations and `sightguard keys create` for key
+  provisioning.
+- **Operational basics:** the standard gRPC health service, `GET /healthz`, OpenAPI documentation at `/docs`, and
+  structured JSON logs.
 
-uv run sightguard-grpc &                              # 127.0.0.1:50052
-uv run sightguard transform examples/sample.jpg -o out.png --op rotate:90 --op grayscale --thumbnail 128x128
+## Architecture
 
-uv run sightguard-rest &                              # http://127.0.0.1:8000/docs
-curl -H "Authorization: Bearer $SIGHTGUARD_API_KEY" -F image=@examples/sample.jpg \
-     -F 'spec={"ops":[{"op":"flip","axis":"horizontal"}],"thumbnail":{}}' http://127.0.0.1:8000/v1/transform
+```mermaid
+flowchart LR
+    CLI[sightguard CLI] -->|gRPC| G[gRPC server<br/>auth interceptor]
+    HTTP[HTTP client] -->|REST| R[FastAPI app<br/>body-size middleware]
+    G --> S[ImageService<br/>authorize, log]
+    R --> S
+    S --> SB[Sandbox<br/>concurrency cap]
+    SB -->|fork per request| C[Child process<br/>rlimits]
+    C --> P[Imaging pipeline<br/>format gate, limits,<br/>simulation, ops, encode]
 ```
 
-All configuration is through environment variables. See `.env.example`.
+A request flows through these stages:
+
+1. **Transport:**
+   - REST rejects oversized bodies before buffering them.
+   - gRPC enforces explicit message-size limits.
+   - Both authenticate the API key and check the required scope before the request body is parsed.
+2. **Service:** the shared `ImageService` checks authorization again and records a structured log event. The log
+   contains identifiers and enumerations only, never header values or file names.
+3. **Sandbox:** the request runs in a fresh child process started from a preloaded forkserver. The child applies
+   operating-system resource limits to itself before reading any input. The parent kills it if it exceeds its wall-clock
+   budget.
+4. **Pipeline:** inside the child, the image passes the format gate and the header-based pixel check. Then the
+   operation chain is simulated and executed, and the result is re-encoded.
+
+## Security model
+
+The service applies defence in depth to untrusted file parsing. Each layer assumes the previous one may fail.
+
+| Layer | Control | Threat addressed |
+|---|---|---|
+| Boundary | API key with scopes, checked before body parsing; strict schemas that reject unknown fields | Unauthenticated use, mass assignment |
+| Size | Byte cap enforced from `Content-Length` and from streamed chunks; gRPC receive limit | Memory exhaustion from large uploads |
+| Format | Format decided by magic bytes; only JPEG, PNG and WebP decoders are enabled | Exploits in rarely used image parsers, MIME spoofing |
+| Header check | Image dimensions are read from the header and checked before decoding | Decompression bombs |
+| Simulation | Every intermediate output size is computed before any pixel operation runs | Transform bombs (for example 1 x 1 resized to 30000 x 30000), rotation amplification |
+| Sandbox | Child process with `RLIMIT_CPU`, `RLIMIT_AS` (Linux), `RLIMIT_FSIZE=0` and `RLIMIT_CORE=0`; wall-clock kill; concurrency cap | Parser crashes, runaway CPU or memory, file writes |
+| Output | PNG re-encode without metadata; stable error codes with server-written messages | Polyglot payloads, metadata leakage, internal error disclosure |
+| Transport | Loopback bind by default; TLS required for any other interface | Network exposure, plaintext traffic |
+| Logging | Single-line JSON with escaped control characters | Log injection and forgery |
+
+**API key design:**
+- Keys have the form `sg_<12-hex id>_<43-char secret>`, and the secret carries 256 bits of entropy.
+- The server stores only `HMAC-SHA256(pepper, id.secret)`. The pepper is supplied through the environment, so a leaked
+  key list cannot be used to authenticate.
+- Comparisons are constant-time. Unknown key IDs are compared against a decoy digest, so response timing does not reveal
+  which IDs exist.
+
+**Measured:** the audit's transform bomb (a 1 x 1 PNG resized to 30000 x 30000) consumed 6 seconds and about 2.7 GB
+of memory on the original server. SightGuard rejects the same request with HTTP 422 in about 0.18 seconds.
+
+**Known limitations:**
+- Per-key rate limiting is not yet implemented. It is planned for M2.
+- macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
+  CPU limits. Linux, containers and Kubernetes enforce all limits.
+
+## Getting started
+
+### Requirements
+
+- Python 3.14
+- [uv](https://docs.astral.sh/uv/)
+- Docker (optional; used for the container image, Semgrep and image scanning)
+
+### Install
+
+```bash
+uv sync --frozen    # install pinned dependencies from uv.lock
+make proto          # generate gRPC/protobuf modules from proto/
+```
+
+### Create an API key
+
+The server needs a pepper (a secret of at least 32 characters) and a list of key records. Clients use the raw key.
+
+```bash
+export SIGHTGUARD_API_KEY_PEPPER="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+uv run sightguard keys create --scope transform --expires-days 90
+```
+
+The command prints a JSON object with two fields:
+- `key` is shown once and is given to the client as `SIGHTGUARD_API_KEY`.
+- `record` contains only the hash and is added to the server's `SIGHTGUARD_API_KEYS` list.
+
+```bash
+export SIGHTGUARD_API_KEYS='[{"id": "...", "hash": "...", "scopes": ["transform"], "expires_at": "..."}]'
+export SIGHTGUARD_API_KEY='sg_...'
+```
+
+## Usage
+
+### gRPC server and CLI
+
+```bash
+uv run sightguard-grpc            # listens on 127.0.0.1:50052
+
+uv run sightguard transform examples/sample.jpg -o out.png \
+    --op rotate:90 --op grayscale --op resize:800x800 --thumbnail 128x128
+```
+
+The CLI accepts these operations and options:
+
+| Argument | Meaning |
+|---|---|
+| `--op flip:horizontal` / `--op flip:vertical` | Mirror the image |
+| `--op rotate:DEGREES` | Rotate clockwise; negative values rotate counter-clockwise |
+| `--op grayscale` | Convert to grayscale |
+| `--op resize:WIDTHxHEIGHT` | Resize to exact dimensions |
+| `--thumbnail WIDTHxHEIGHT` | Also write `OUTPUT.thumb.png` |
+| `--target HOST:PORT` | Server address (default `localhost:50052`, or `SIGHTGUARD_TARGET`) |
+| `--ca-cert PATH` | Connect over TLS, trusting the given CA certificate |
+| `--force` | Overwrite existing output files |
+
+Operations are applied in the order given. The API key is read from `SIGHTGUARD_API_KEY` and is never accepted as a
+command-line argument.
+
+### REST server
+
+```bash
+uv run sightguard-rest            # listens on http://127.0.0.1:8000, docs at /docs
+
+curl -H "Authorization: Bearer $SIGHTGUARD_API_KEY" \
+     -F image=@examples/sample.jpg \
+     -F 'spec={"ops":[{"op":"flip","axis":"horizontal"},{"op":"rotate","degrees_cw":90}],"thumbnail":{}}' \
+     http://127.0.0.1:8000/v1/transform
+```
 
 ### Docker
 
 ```bash
 make docker
 docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-  -e SIGHTGUARD_API_KEY_PEPPER -e SIGHTGUARD_API_KEYS -e SIGHTGUARD_ALLOW_INSECURE_BIND=true \
+  -e SIGHTGUARD_API_KEY_PEPPER -e SIGHTGUARD_API_KEYS \
+  -e SIGHTGUARD_ALLOW_INSECURE_BIND=true \
   -p 127.0.0.1:50052:50052 sightguard:dev
 ```
 
-Inside the container the server listens on all interfaces. Provide `SIGHTGUARD_TLS_CERT_FILE` and
-`SIGHTGUARD_TLS_KEY_FILE`, or opt out explicitly as shown when TLS terminates elsewhere.
+Container setup:
+- **Runtime user:** the image runs as an unprivileged user (UID 10001), with `pip` removed and OS packages patched at
+  build time.
+- **Network:** inside the container the server binds to all interfaces. Provide TLS files through
+  `SIGHTGUARD_TLS_CERT_FILE` and `SIGHTGUARD_TLS_KEY_FILE`. Alternatively, set `SIGHTGUARD_ALLOW_INSECURE_BIND=true`
+  when TLS is terminated by a proxy or service mesh.
+- **`/tmp` mount:** a writable `/tmp` (tmpfs) is required for the sandbox's forkserver socket.
+
+## Configuration
+
+All configuration comes from environment variables with the `SIGHTGUARD_` prefix; see `.env.example`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SIGHTGUARD_API_KEY_PEPPER` | required | Server secret mixed into key hashes (minimum 32 characters) |
+| `SIGHTGUARD_API_KEYS` | `[]` | JSON list of key records produced by `sightguard keys create` |
+| `SIGHTGUARD_GRPC_BIND` | `127.0.0.1:50052` | gRPC bind address |
+| `SIGHTGUARD_REST_HOST` / `SIGHTGUARD_REST_PORT` | `127.0.0.1` / `8000` | REST bind address |
+| `SIGHTGUARD_TLS_CERT_FILE` / `SIGHTGUARD_TLS_KEY_FILE` | unset | PEM files; required for non-loopback binds |
+| `SIGHTGUARD_ALLOW_INSECURE_BIND` | `false` | Permit plaintext on non-loopback interfaces |
+| `SIGHTGUARD_LIMITS__MAX_BYTES` | `10485760` | Maximum upload size in bytes |
+| `SIGHTGUARD_LIMITS__MAX_PIXELS` | `25000000` | Maximum pixels for input and every intermediate output |
+| `SIGHTGUARD_LIMITS__MAX_SIDE` | `8192` | Maximum width or height |
+| `SIGHTGUARD_LIMITS__MAX_OPS` | `10` | Maximum operations per request |
+| `SIGHTGUARD_LIMITS__WALL_SECONDS` | `30` | Wall-clock budget per request |
+| `SIGHTGUARD_LIMITS__CPU_SECONDS` | `20` | CPU budget per request |
+| `SIGHTGUARD_LIMITS__MEMORY_BYTES` | `1610612736` | Address-space limit per request (Linux) |
+| `SIGHTGUARD_LIMITS__MAX_CONCURRENCY` | `4` | Concurrent sandboxed requests |
+
+## API reference
+
+### REST
+
+`POST /v1/transform` (scope `transform`) accepts a `multipart/form-data` body with two fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `image` | file | JPEG, PNG or WebP |
+| `spec` | JSON string | `{"ops": [...], "thumbnail": {"max_width": 256, "max_height": 256}}` |
+
+The supported operation objects are:
+- `{"op": "flip", "axis": "horizontal" | "vertical"}`
+- `{"op": "rotate", "degrees_cw": <int>}`
+- `{"op": "grayscale"}`
+- `{"op": "resize", "width": <int>, "height": <int>}`
+
+A successful response looks like this:
+
+```json
+{"image": "<base64 PNG>", "thumbnail": "<base64 PNG or null>", "width": 800, "height": 600}
+```
+
+Errors use a single format:
+
+```json
+{"error": {"code": "limit_exceeded", "message": "output would be 30000x30000; limit is 8192px per side and 25000000 pixels"}}
+```
+
+### gRPC
+
+The contract is defined in `proto/sightguard/v1/image_service.proto`:
+
+```proto
+service ImageService {
+  rpc Transform(TransformRequest) returns (TransformResponse);
+}
+```
+
+Each `Op` is a `oneof` of `Flip`, `Rotate`, `Grayscale` or `Resize`, so every operation carries its own parameters.
+Authentication uses the `authorization: Bearer <key>` metadata entry. On failure, the server sets a standard status code
+and a `sightguard-error-code` trailing-metadata entry that contains the same code as the REST API. The
+`grpc.health.v1.Health` service is available without authentication.
+
+### Error codes
+
+| Code | HTTP | gRPC | Cause |
+|---|---|---|---|
+| `invalid_request` | 400 | `INVALID_ARGUMENT` | Malformed or unknown fields, unknown operation, out-of-range parameter |
+| `unauthenticated` | 401 | `UNAUTHENTICATED` | Missing, malformed, unknown or expired key |
+| `permission_denied` | 403 | `PERMISSION_DENIED` | Key lacks the required scope |
+| `payload_too_large` | 413 | `RESOURCE_EXHAUSTED` | Upload or decoded pixel count over the limit |
+| `unsupported_format` | 415 | `INVALID_ARGUMENT` | Not JPEG, PNG or WebP |
+| `corrupt_image` | 422 | `INVALID_ARGUMENT` | File cannot be decoded |
+| `limit_exceeded` | 422 | `INVALID_ARGUMENT` | Operation chain exceeds size or count limits |
+| `resource_exhausted` | 422 | `RESOURCE_EXHAUSTED` | Processing exceeded its CPU, memory or time budget |
+| `busy` | 503 | `UNAVAILABLE` | All sandbox slots in use; retry later |
+| `internal` | 500 | `INTERNAL` | Unexpected server error |
+
+## Project layout
+
+```
+proto/sightguard/v1/          gRPC contract (generated modules are built, never committed)
+src/sightguard/
+  imaging/                    pure pipeline: format gate, limits, simulation, operations, encoding
+  sandbox.py                  per-request child process with resource limits
+  auth.py                     API keys, scopes, constant-time verification
+  config.py                   environment-based settings and bind/TLS validation
+  service.py                  transport-independent application service
+  logs.py                     JSON log formatting
+  errors.py                   domain error codes
+  api/rest/                   FastAPI application, schemas, body-size middleware
+  api/grpc/                   gRPC server, auth interceptor, health service
+  api/errors.py               error code to HTTP and gRPC status mapping
+  cli.py                      command-line client
+tests/
+  imaging/                    operation correctness, limits, format gate, property-based tests
+  api/                        REST/gRPC contract suite, attack regressions, CLI tests
+  test_sandbox.py             timeout, CPU, crash, memory and file-write containment
+  test_auth.py, test_config.py
+scripts/gen_proto.py          protobuf and typed stub generation
+Dockerfile                    multi-stage, digest-pinned, non-root runtime image
+.github/workflows/ci.yml      lint, type check, tests, dependency audit, secret scan, SAST, image scan
+```
 
 ## Development
 
 ```bash
-make check   # ruff, mypy --strict, pytest (coverage gate), pip-audit
-make sast    # Semgrep CE (Docker)
+make check    # ruff lint and format check, mypy --strict, pytest with coverage gate, pip-audit
+make sast     # Semgrep (python, security-audit and secrets rule sets) in Docker
+make docker   # build the container image
+make format   # apply formatting and safe lint fixes
 ```
 
-The test suite includes attack regressions: transform and decompression bombs, disallowed formats, polyglots, an
-auth matrix, filename fuzzing and log injection. A contract suite runs every case over both REST and gRPC.
-The original two-file gRPC server and interactive client were retired in M1; every operation they offered is
-available through the v1 API and the `sightguard` CLI (rotate left/right = `rotate:-90` / `rotate:90`).
+### Testing approach
+
+| Suite | What it covers |
+|---|---|
+| Unit tests | Each operation, verified with a marker pixel |
+| Property-based tests (Hypothesis) | Simulated sizes always bound the real output; malformed files after valid magic bytes always map to a defined error code |
+| Contract tests | Every behavioural case runs over both REST and gRPC, and both transports must return byte-identical images |
+| Attack regressions | Transform and decompression bombs, disallowed formats, polyglot files, the authentication and authorization matrix, filename fuzzing, log-injection attempts, and sandbox containment |
+
+Every REST route and every gRPC method must require authentication unless it is explicitly listed as public.
+
+### Continuous integration
+
+CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a weekly schedule. It runs:
+- linting, strict type checking, and tests with a coverage threshold;
+- `pip-audit` against the locked dependencies;
+- gitleaks secret scanning;
+- Semgrep static analysis;
+- a container build followed by a Trivy scan that fails on fixable high or critical vulnerabilities.
+
+Every third-party GitHub Action is pinned to a full commit SHA, and Dependabot keeps those pins, Python dependencies
+and base images current.
+
+## Roadmap
+
+| Milestone | Focus |
+|---|---|
+| M2 | Postgres 17 with pgvector: asset storage, audit log, API keys with revocation, rate limiting |
+| M3 | Asynchronous ingestion pipeline |
+| M4 | Prompt-injection scanner: OCR at the resolutions multimodal models actually see, plus a local classifier |
+| M5 | Image and text embeddings (CLIP, ONNX) with hybrid search |
+| M6 | Retrieval-augmented chat over the image library |
+| M7 | Tool-calling agent and MCP server with least-privilege tools |
+| M8 | Evaluation harness for retrieval, injection detection and agent behaviour |
+| M9 | Observability with OpenTelemetry, Prometheus and Grafana |
+| M10 | Kubernetes deployment (kind, Kustomize, Pod Security, NetworkPolicy) |
+| M11 | Adversarial testing and red-team regression suite |
+| M12 | Release and hosted demo |
+
+All AI components default to local models behind a provider interface, so CI remains deterministic and offline.

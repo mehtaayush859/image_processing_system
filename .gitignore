@@ -33,3 +33,11 @@ src/sightguard/**/*_pb2_grpc.pyi
 
 # Personal research/planning notes (kept locally, not part of the codebase)
 docs/
+
+# Local assistant/editor configuration (not part of the codebase)
+CLAUDE.md
+.claude/
+.vscode/
+.idea/
+*.swp
+*.log
