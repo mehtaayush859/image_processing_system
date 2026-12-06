@@ -29,3 +29,6 @@ src/sightguard/**/*_pb2_grpc.py
 !examples/**/*.png
 !tests/fixtures/**/*.png
 .DS_Store
+
+# Personal research/planning notes (kept locally, not part of the codebase)
+docs/
