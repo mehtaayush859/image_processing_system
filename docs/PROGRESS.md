@@ -2,7 +2,7 @@
 
 **Current phase:** 7 — **M0 Foundation done**, waiting for user "continue" → M1. Gate 5 passed 2026-12-06 (K8s in MVP).
 Gates 0 and 2 passed 2026-12-05.
-**Branches:** `docs/phase-0-audit` (docs) → `feat/m0-foundation` (M0). Nothing pushed.
+**Branches:** `milestone/m0-foundation` pushed to origin 2026-12-06 (= local `feat/m0-foundation` + handoff). `main` untouched.
 
 ## Environment (2026-12-05)
 - macOS, Python 3.14.7, git 2.54, Docker present. Not installed: `gh`, `uv`, `pip-audit` (global).
@@ -26,7 +26,7 @@ Gates 0 and 2 passed 2026-12-05.
 - 21 passed + 3 strict xfail (B1, B2, B4), coverage 95%; ruff + mypy --strict clean; pip-audit clean.
 - gitleaks: no leaks (history + tree). Trivy image: 0 fixable HIGH/CRITICAL after OS upgrade + pip removal.
 - Container smoke test passed (non-root uid 10001, read-only rootfs, caps dropped).
-- CI workflow written but not yet run (needs push — ask first).
+- CI triggers on PRs and main only: open a PR from `milestone/m0-foundation` to run it.
 
 ## Next step
 M1 hardened core service (see 05-milestones.md) on `feat/m1-hardened-core`.
