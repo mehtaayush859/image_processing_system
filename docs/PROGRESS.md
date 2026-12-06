@@ -1,6 +1,6 @@
 # PROGRESS
 
-**Current phase:** 4 — architecture (Phase 3 requirements done). Next gate: **Gate 5**.
+**Current phase:** 5 — complete, waiting at **Gate 5** (approve `03-architecture.md`, `adr/`, `04-threat-model.md`, K8s-in-MVP).
 Gates 0 and 2 passed 2026-12-05.
 **Branch:** `docs/phase-0-audit` (from `main` @ `02d43d4`). Nothing pushed.
 
@@ -15,11 +15,12 @@ Gates 0 and 2 passed 2026-12-05.
 - D3: Phase 1 research done by 3 sub-agents → `docs/research/*.md`; lead spot-checked key claims (see 01-research.md).
 - D4 (Gate 2): A + C core + thin B; MVP ≈ 40 h; gRPC + REST; more AI concepts added post-MVP.
 - D5: Name **SightGuard** (repo/package `sightguard`; free on PyPI 2026-12-05).
-- D6: User wants Kubernetes; evaluate cost/value in Phase 4 ADR.
+- D6: Kubernetes = kind + Kustomize CI job (ADR-0009), +6–8 h → MVP ≈ 48 h; pending Gate 5.
+- D7 (proposed): Python 3.14, Postgres+pgvector (+FTS, Procrastinate), ONNX models (CLIP B-32, RapidOCR, deberta classifier), hand-written agent, official MCP SDK — see 03-architecture.md.
 
 ## Key findings (details in 00-repo-audit.md)
 - Client broken on macOS (`os.startfile`); rotate direction inverted; one `rotate_degrees` shared by all ops.
 - Resize/rotate/op-count amplification DoS; no auth, plaintext, binds all interfaces; accepts 43 formats.
 
 ## Next step
-Phase 4: wait for `research/ai-stack.md` + `research/platform-stack.md` (agents), then write `03-architecture.md` + ADRs; Phase 5 threat model → Gate 5.
+After Gate 5: Phase 6 → `docs/05-milestones.md` (proposed milestone plan), then M0 on a new `feat/m0-foundation` branch.
