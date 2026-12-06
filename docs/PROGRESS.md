@@ -1,7 +1,7 @@
 # PROGRESS
 
-**Current phase:** 2 — complete, waiting at **Gate 2** (user picks direction/scope in `docs/01b-vision-and-scope.md` §7).
-Gate 0 passed 2026-12-05.
+**Current phase:** 4 — architecture (Phase 3 requirements done). Next gate: **Gate 5**.
+Gates 0 and 2 passed 2026-12-05.
 **Branch:** `docs/phase-0-audit` (from `main` @ `02d43d4`). Nothing pushed.
 
 ## Environment (2026-12-05)
@@ -13,11 +13,13 @@ Gate 0 passed 2026-12-05.
 - D1: Repo was already cloned in this folder; worked in place.
 - D2: Phase 0–5 docs committed on `docs/phase-0-audit`.
 - D3: Phase 1 research done by 3 sub-agents → `docs/research/*.md`; lead spot-checked key claims (see 01-research.md).
-- D4 (proposed, pending Gate 2): A + C core + thin B, MVP ≈ 40 h, working name "Pixelwarden".
+- D4 (Gate 2): A + C core + thin B; MVP ≈ 40 h; gRPC + REST; more AI concepts added post-MVP.
+- D5: Name **SightGuard** (repo/package `sightguard`; free on PyPI 2026-12-05).
+- D6: User wants Kubernetes; evaluate cost/value in Phase 4 ADR.
 
 ## Key findings (details in 00-repo-audit.md)
 - Client broken on macOS (`os.startfile`); rotate direction inverted; one `rotate_degrees` shared by all ops.
 - Resize/rotate/op-count amplification DoS; no auth, plaintext, binds all interfaces; accepts 43 formats.
 
 ## Next step
-After Gate 2 decision: Phase 3 requirements → `docs/02-requirements.md`, then Phase 4 architecture, Phase 5 threat model → Gate 5.
+Phase 4: wait for `research/ai-stack.md` + `research/platform-stack.md` (agents), then write `03-architecture.md` + ADRs; Phase 5 threat model → Gate 5.
