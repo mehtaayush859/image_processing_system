@@ -1,0 +1,104 @@
+"""Run untrusted image work in a short-lived child process with OS resource limits (SR-06).
+
+Each request gets a fresh child from a forkserver (preloaded with Pillow, so start-up is cheap).
+The child sets rlimits on itself before touching any input:
+
+* RLIMIT_CPU    - CPU seconds; the kernel kills the child with SIGXCPU.
+* RLIMIT_AS     - address space (Linux only; macOS does not enforce it, so dev Macs rely on
+                  the wall-clock kill and container memory limits).
+* RLIMIT_FSIZE  - 0: the child cannot write files.
+* RLIMIT_CORE   - 0: no core dumps containing user images.
+
+The parent enforces a wall-clock deadline and a concurrency cap, so a flood of slow requests
+queues briefly and then fails fast with BUSY instead of exhausting the host.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import resource
+import sys
+import threading
+from collections.abc import Callable
+from multiprocessing.connection import Connection
+from typing import Literal
+
+from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.imaging import Limits, TransformResult, TransformSpec, transform
+
+type TransformFn = Callable[[bytes, TransformSpec, Limits], TransformResult]
+type _Reply = tuple[Literal["ok"], TransformResult] | tuple[Literal["error"], SightGuardError]
+
+_CONTEXT = multiprocessing.get_context("forkserver")
+_CONTEXT.set_forkserver_preload(["sightguard.imaging"])
+
+
+def _set_limits(limits: Limits) -> None:
+    resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_seconds, limits.cpu_seconds))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (limits.memory_bytes, limits.memory_bytes))
+
+
+def _child(
+    conn: Connection, target: TransformFn, data: bytes, spec: TransformSpec, limits: Limits
+) -> None:
+    _set_limits(limits)
+    reply: _Reply
+    try:
+        reply = ("ok", target(data, spec, limits))
+    except SightGuardError as err:
+        reply = ("error", err)
+    except MemoryError:
+        reply = ("error", SightGuardError(ErrorCode.RESOURCE_EXHAUSTED, "memory limit reached"))
+    # Any other exception is a bug: it exits the child non-zero and the parent reports INTERNAL.
+    conn.send(reply)
+    conn.close()
+
+
+class Sandbox:
+    def __init__(self, limits: Limits, target: TransformFn = transform) -> None:
+        self.limits = limits
+        self.target = target
+        self._slots = threading.BoundedSemaphore(limits.max_concurrency)
+
+    def run(self, data: bytes, spec: TransformSpec) -> TransformResult:
+        if not self._slots.acquire(timeout=self.limits.queue_seconds):
+            raise SightGuardError(ErrorCode.BUSY, "server is busy; retry later")
+        try:
+            reply = self._run_child(data, spec)
+        finally:
+            self._slots.release()
+        if reply[0] == "error":
+            raise reply[1]
+        return reply[1]
+
+    def _run_child(self, data: bytes, spec: TransformSpec) -> _Reply:
+        receiver, sender = _CONTEXT.Pipe(duplex=False)
+        proc = _CONTEXT.Process(
+            target=_child, args=(sender, self.target, data, spec, self.limits), daemon=True
+        )
+        proc.start()
+        sender.close()
+        try:
+            if not receiver.poll(self.limits.wall_seconds):
+                raise SightGuardError(ErrorCode.RESOURCE_EXHAUSTED, "processing time limit reached")
+            reply: _Reply = receiver.recv()
+        except EOFError:
+            proc.join(timeout=1)
+            raise self._crash_error(proc.exitcode) from None
+        finally:
+            receiver.close()
+            if proc.is_alive():
+                proc.kill()
+            proc.join()
+        return reply
+
+    @staticmethod
+    def _crash_error(exitcode: int | None) -> SightGuardError:
+        if exitcode is not None and exitcode < 0:  # killed by a signal, e.g. SIGXCPU or OOM kill
+            return SightGuardError(
+                ErrorCode.RESOURCE_EXHAUSTED, "processing resource limit reached"
+            )
+        return SightGuardError(ErrorCode.INTERNAL, "internal error")
