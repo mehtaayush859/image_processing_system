@@ -18,6 +18,7 @@ htmlcov/
 src/sightguard/**/*_pb2.py
 src/sightguard/**/*_pb2.pyi
 src/sightguard/**/*_pb2_grpc.py
+src/sightguard/**/*_pb2_grpc.pyi
 
 # Secrets / local env
 .env
