@@ -23,10 +23,12 @@ RUN apt-get update \
  && rm -rf /usr/local/lib/python3.14/ensurepip
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin sightguard
 COPY --from=builder --chown=root:root /app/.venv /app/.venv
+# Inside the container the servers listen on all interfaces; exposure is controlled by the runtime
+# (port publishing / NetworkPolicy). Non-loopback binds require TLS files, or an explicit
+# SIGHTGUARD_ALLOW_INSECURE_BIND=true when TLS terminates elsewhere. Secrets come from the runtime.
+# The sandbox uses a forkserver socket in /tmp: with --read-only, mount a tmpfs there.
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    # Inside the container the server must listen on all interfaces; exposure is controlled
-    # by the runtime (port publishing / NetworkPolicy), not by the bind address.
-    SIGHTGUARD_LEGACY_BIND=0.0.0.0:50051
+    SIGHTGUARD_GRPC_BIND=0.0.0.0:50052 SIGHTGUARD_REST_HOST=0.0.0.0 SIGHTGUARD_REST_PORT=8000
 USER 10001
-EXPOSE 50051
-CMD ["sightguard-legacy-server"]
+EXPOSE 50052 8000
+CMD ["sightguard-grpc"]

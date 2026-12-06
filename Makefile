@@ -1,4 +1,4 @@
-.PHONY: proto lint format type test audit check docker
+.PHONY: proto lint format type test audit sast check docker
 
 UV ?= uv
 
@@ -23,6 +23,13 @@ audit:
 	$(UV) export --frozen --no-hashes --no-emit-project --format requirements-txt > .audit-requirements.txt
 	$(UV) run --frozen pip-audit --strict -r .audit-requirements.txt
 	rm -f .audit-requirements.txt
+
+SEMGREP_IMAGE = semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+SEMGREP_ARGS = scan --config p/python --config p/security-audit --config p/secrets \
+	--metrics=off --error --exclude docs --exclude '*_pb2*.py'
+
+sast:  # Semgrep CE in Docker, read-only mount; CI runs the same args (.github/workflows/ci.yml)
+	docker run --rm -v "$(CURDIR):/src:ro" -w /src $(SEMGREP_IMAGE) semgrep $(SEMGREP_ARGS)
 
 check: lint type test audit
 
