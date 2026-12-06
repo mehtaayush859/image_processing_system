@@ -1,0 +1,78 @@
+"""Typed transform request/result and the limits that bound every request."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class Axis(StrEnum):
+    HORIZONTAL = "horizontal"
+    VERTICAL = "vertical"
+
+
+@dataclass(frozen=True, slots=True)
+class Flip:
+    axis: Axis
+
+
+@dataclass(frozen=True, slots=True)
+class Rotate:
+    """Positive degrees rotate clockwise; the canvas expands to fit."""
+
+    degrees_cw: int
+
+
+@dataclass(frozen=True, slots=True)
+class Grayscale:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Resize:
+    width: int
+    height: int
+
+
+type Op = Flip | Rotate | Grayscale | Resize
+
+DEFAULT_THUMBNAIL_SIDE = 256
+
+
+@dataclass(frozen=True, slots=True)
+class Thumbnail:
+    """Aspect-preserving thumbnail that fits inside the box; never upscales."""
+
+    max_width: int = DEFAULT_THUMBNAIL_SIDE
+    max_height: int = DEFAULT_THUMBNAIL_SIDE
+
+
+@dataclass(frozen=True, slots=True)
+class TransformSpec:
+    ops: tuple[Op, ...] = ()
+    thumbnail: Thumbnail | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TransformResult:
+    image: bytes  # PNG, metadata stripped
+    thumbnail: bytes | None
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """Per-request resource bounds (SR-03..SR-06). Defaults come from docs/02-requirements."""
+
+    max_bytes: int = 10 * 1024 * 1024
+    max_pixels: int = 25_000_000
+    max_side: int = 8192
+    max_ops: int = 10
+    max_rotate_degrees: int = 360
+    # Sandbox (per child process)
+    wall_seconds: float = 30.0
+    cpu_seconds: int = 20
+    memory_bytes: int = 1536 * 1024 * 1024
+    max_concurrency: int = 4
+    queue_seconds: float = 5.0
