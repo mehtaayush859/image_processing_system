@@ -1,12 +1,12 @@
 # PROGRESS
 
-**Current phase:** 7 — implementing **M0 Foundation** on `feat/m0-foundation`. Gate 5 passed 2026-12-06 (K8s in MVP).
+**Current phase:** 7 — **M0 Foundation done**, waiting for user "continue" → M1. Gate 5 passed 2026-12-06 (K8s in MVP).
 Gates 0 and 2 passed 2026-12-05.
-**Branch:** `docs/phase-0-audit` (from `main` @ `02d43d4`). Nothing pushed.
+**Branches:** `docs/phase-0-audit` (docs) → `feat/m0-foundation` (M0). Nothing pushed.
 
 ## Environment (2026-12-05)
 - macOS, Python 3.14.7, git 2.54, Docker present. Not installed: `gh`, `uv`, `pip-audit` (global).
-- Audit venv lived in the session scratchpad (outside repo); repo has no deps file yet.
+- Project venv `.venv/` (gitignored) holds uv 0.13.13; deps locked in `uv.lock`.
 - Network: PyPI reachable. GitHub auth for push: not checked (push needs user approval anyway).
 
 ## Decisions
@@ -22,5 +22,11 @@ Gates 0 and 2 passed 2026-12-05.
 - Client broken on macOS (`os.startfile`); rotate direction inverted; one `rotate_degrees` shared by all ops.
 - Resize/rotate/op-count amplification DoS; no auth, plaintext, binds all interfaces; accepts 43 formats.
 
+## M0 evidence (2026-12-06)
+- 21 passed + 3 strict xfail (B1, B2, B4), coverage 95%; ruff + mypy --strict clean; pip-audit clean.
+- gitleaks: no leaks (history + tree). Trivy image: 0 fixable HIGH/CRITICAL after OS upgrade + pip removal.
+- Container smoke test passed (non-root uid 10001, read-only rootfs, caps dropped).
+- CI workflow written but not yet run (needs push — ask first).
+
 ## Next step
-After Gate 5: Phase 6 → `docs/05-milestones.md` (proposed milestone plan), then M0 on a new `feat/m0-foundation` branch.
+M1 hardened core service (see 05-milestones.md) on `feat/m1-hardened-core`.

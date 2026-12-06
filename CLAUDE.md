@@ -21,8 +21,10 @@ Read `docs/PROGRESS.md` first: current phase, decisions, next step. Findings liv
 - AI layer behind a provider interface; default local/mock so CI is deterministic and offline.
 
 ## Token discipline
-- Short chat replies (~15 lines) pointing to docs. Don't read binaries (e.g. `Sample_image1.jpg`).
+- Short chat replies (~15 lines) pointing to docs. Don't read binaries (e.g. `examples/sample.jpg`).
 - Sub-agents only for independent research/review, ≤3, writing summaries to `docs/`.
 
-## Current code (pre-rebuild)
-- `server.py` gRPC :50051, `client.py` CLI, `image_processor.proto`; stubs are generated/committed.
+## Code layout & commands
+- `src/sightguard/` (legacy gRPC server/client in `legacy/`), `proto/` (stubs generated, never committed), `tests/`.
+- Tooling: uv (`.venv/bin/uv` locally), `make proto|lint|type|test|audit|check|docker`.
+- Routine edits: a smaller model (e.g. Sonnet) is fine; use the large model for design/security review.
