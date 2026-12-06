@@ -12,13 +12,12 @@ Gate 0 passed 2026-12-05.
 ## Decisions
 - D1: Repo was already cloned in this folder; worked in place.
 - D2: Phase 0–5 docs committed on `docs/phase-0-audit`.
+- D3: Phase 1 research done by 3 sub-agents → `docs/research/*.md`; lead spot-checked key claims (see 01-research.md).
+- D4 (proposed, pending Gate 2): A + C core + thin B, MVP ≈ 40 h, working name "Pixelwarden".
 
 ## Key findings (details in 00-repo-audit.md)
 - Client broken on macOS (`os.startfile`); rotate direction inverted; one `rotate_degrees` shared by all ops.
 - Resize/rotate/op-count amplification DoS; no auth, plaintext, binds all interfaces; accepts 43 formats.
-
-- D3: Phase 1 research done by 3 sub-agents → `docs/research/*.md`; lead spot-checked key claims (see 01-research.md).
-- D4 (proposed, pending Gate 2): A + C core + thin B, MVP ≈ 40 h, working name "Pixelwarden".
 
 ## Next step
 After Gate 2 decision: Phase 3 requirements → `docs/02-requirements.md`, then Phase 4 architecture, Phase 5 threat model → Gate 5.
