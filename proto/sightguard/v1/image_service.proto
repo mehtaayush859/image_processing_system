@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package sightguard.v1;
+
+// Image transformations on untrusted input. Every op carries its own parameters,
+// and all limits are enforced before any pixel work happens.
+service ImageService {
+  rpc Transform(TransformRequest) returns (TransformResponse);
+}
+
+message Flip {
+  enum Axis {
+    AXIS_UNSPECIFIED = 0;
+    AXIS_HORIZONTAL = 1;
+    AXIS_VERTICAL = 2;
+  }
+  Axis axis = 1;
+}
+
+// Positive degrees rotate clockwise (as users expect); the canvas expands to fit.
+message Rotate {
+  int32 degrees_cw = 1;
+}
+
+message Grayscale {}
+
+message Resize {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+message Op {
+  oneof kind {
+    Flip flip = 1;
+    Rotate rotate = 2;
+    Grayscale grayscale = 3;
+    Resize resize = 4;
+  }
+}
+
+// Aspect-preserving thumbnail that fits inside max_width x max_height.
+message Thumbnail {
+  uint32 max_width = 1;
+  uint32 max_height = 2;
+}
+
+message TransformRequest {
+  bytes image = 1;
+  repeated Op ops = 2;
+  optional Thumbnail thumbnail = 3;
+}
+
+message TransformResponse {
+  bytes image = 1;       // PNG
+  bytes thumbnail = 2;   // PNG, empty if not requested
+  uint32 width = 3;
+  uint32 height = 4;
+}

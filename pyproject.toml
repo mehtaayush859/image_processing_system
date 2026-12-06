@@ -1,0 +1,81 @@
+[project]
+name = "sightguard"
+version = "0.1.0"
+description = "Guarding what AI models see: secure image ingestion, multimodal search, and agent tools hardened against prompt injection."
+readme = "README.md"
+requires-python = ">=3.14"
+authors = [{ name = "Ayush Mehta" }]
+dependencies = [
+    "grpcio>=1.86.0",   # gRPC transport (original project contract)
+    "protobuf>=7.36.2", # message serialization for gRPC
+    "pillow>=13.0.0",   # image decode/transform; >=13.0.0 fixes CVE-2026-112398 and related advisories
+    "grpcio-health-checking>=1.86.0", # standard grpc.health.v1 service for probes
+    "fastapi>=0.165.2",           # REST API with typed schemas + OpenAPI
+    "uvicorn>=0.55.0",            # ASGI server for the REST API
+    "python-multipart>=0.0.34",   # multipart upload parsing for FastAPI (latest: past DoS fixes)
+    "pydantic-settings>=2.16.4",  # env-only configuration
+]
+
+[project.scripts]
+sightguard = "sightguard.cli:main"
+sightguard-grpc = "sightguard.api.grpc.server:main"
+sightguard-rest = "sightguard.api.rest.app:main"
+
+[dependency-groups]
+dev = [
+    "grpcio-tools>=1.86.0",   # protobuf/gRPC stub generation at build time
+    "mypy-protobuf>=5.1.0",   # typed .pyi stubs for generated messages and services
+    "httpx2>=2.18.0",         # TestClient transport (Starlette 1.10 deprecates httpx for httpx2)
+    "trustme>=1.2.1",         # throwaway CA/certs for TLS tests
+    "ruff>=0.17.6",           # lint + format (incl. bandit-derived S rules)
+    "mypy>=2.4.1",            # strict static typing
+    "types-grpcio>=1.85.0",   # type stubs for grpc
+    "types-protobuf>=7.35.1", # type stubs for protobuf
+    "types-grpcio-health-checking>=1.85.0.20261126", # typeshed stubs for grpc_health
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "hypothesis>=6.170.0",    # property-based tests for op chains and limits
+    "pip-audit>=2.10.1",      # dependency vulnerability scan
+    "pre-commit>=4.7.0",      # local git hooks (lint, secrets scan)
+]
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sightguard"]
+# Generated stubs are gitignored but must ship in the wheel.
+artifacts = ["src/sightguard/**/*_pb2*.py", "src/sightguard/**/*_pb2*.pyi"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = ["src/sightguard/**/*_pb2*.py", "src/sightguard/**/*_pb2*.pyi"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "RUF", "SIM", "PT", "N", "C4", "PL"]
+ignore = ["PLR2004"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "S104"]  # tests bind 0.0.0.0 on purpose to prove TLS is enforced
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["src", "tests"]
+exclude = ['_pb2(_grpc)?\.pyi?$']
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+xfail_strict = true
+
+[tool.coverage.run]
+source = ["sightguard"]
+branch = true
+omit = ["*_pb2.py", "*_pb2_grpc.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

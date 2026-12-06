@@ -1,0 +1,100 @@
+"""REST request/response schemas. Strict, closed models: unknown fields are rejected (SR-01).
+
+Numeric limits are *not* duplicated here; the imaging core enforces them, so REST and gRPC
+return identical errors for the same request.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from sightguard.imaging import (
+    Axis,
+    Flip,
+    Grayscale,
+    Op,
+    Resize,
+    Rotate,
+    Thumbnail,
+    TransformSpec,
+)
+from sightguard.imaging.model import DEFAULT_THUMBNAIL_SIDE
+
+_STRICT = ConfigDict(extra="forbid", strict=True, frozen=True)
+MAX_SPEC_OPS = 64  # cheap parse guard only; the real op limit is Limits.max_ops
+
+
+class FlipIn(BaseModel):
+    model_config = _STRICT
+    op: Literal["flip"]
+    axis: Literal["horizontal", "vertical"]
+
+
+class RotateIn(BaseModel):
+    model_config = _STRICT
+    op: Literal["rotate"]
+    degrees_cw: int
+
+
+class GrayscaleIn(BaseModel):
+    model_config = _STRICT
+    op: Literal["grayscale"]
+
+
+class ResizeIn(BaseModel):
+    model_config = _STRICT
+    op: Literal["resize"]
+    width: int
+    height: int
+
+
+type OpIn = Annotated[FlipIn | RotateIn | GrayscaleIn | ResizeIn, Field(discriminator="op")]
+
+
+class ThumbnailIn(BaseModel):
+    model_config = _STRICT
+    max_width: int = DEFAULT_THUMBNAIL_SIDE
+    max_height: int = DEFAULT_THUMBNAIL_SIDE
+
+
+class TransformSpecIn(BaseModel):
+    model_config = _STRICT
+    ops: list[OpIn] = Field(default_factory=list, max_length=MAX_SPEC_OPS)
+    thumbnail: ThumbnailIn | None = None
+
+    def to_domain(self) -> TransformSpec:
+        thumb = self.thumbnail
+        return TransformSpec(
+            ops=tuple(_to_op(op) for op in self.ops),
+            thumbnail=Thumbnail(thumb.max_width, thumb.max_height) if thumb else None,
+        )
+
+
+def _to_op(op: FlipIn | RotateIn | GrayscaleIn | ResizeIn) -> Op:
+    match op:
+        case FlipIn(axis=axis):
+            return Flip(Axis(axis))
+        case RotateIn(degrees_cw=deg):
+            return Rotate(deg)
+        case GrayscaleIn():
+            return Grayscale()
+        case ResizeIn(width=w, height=h):
+            return Resize(w, h)
+
+
+class TransformOut(BaseModel):
+    image: str = Field(description="Base64 PNG, metadata stripped")
+    thumbnail: str | None = Field(description="Base64 PNG, if requested")
+    width: int
+    height: int
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorOut(BaseModel):
+    error: ErrorDetail
