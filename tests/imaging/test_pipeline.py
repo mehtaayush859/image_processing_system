@@ -1,4 +1,4 @@
-"""Pure imaging core: correctness of each op, legacy bug fixes (B1-B8) and size limits."""
+"""Pure imaging core: correctness of each op, fixes for bugs B1-B8, and size limits."""
 
 from __future__ import annotations
 

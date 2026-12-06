@@ -17,8 +17,6 @@ dependencies = [
 ]
 
 [project.scripts]
-sightguard-legacy-server = "sightguard.legacy.server:main"
-sightguard-legacy-client = "sightguard.legacy.client:main"
 sightguard = "sightguard.cli:main"
 sightguard-grpc = "sightguard.api.grpc.server:main"
 sightguard-rest = "sightguard.api.rest.app:main"
@@ -68,10 +66,6 @@ python_version = "3.14"
 files = ["src", "tests"]
 exclude = ['_pb2(_grpc)?\.pyi?$']
 
-[[tool.mypy.overrides]]
-module = ["sightguard.legacy.image_processor_pb2", "sightguard.legacy.image_processor_pb2_grpc"]
-ignore_errors = true
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
@@ -85,9 +79,3 @@ omit = ["*_pb2.py", "*_pb2_grpc.py"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-
-[[tool.mypy.overrides]]
-# grpcio-tools emits untyped *_pb2_grpc.py. Legacy code is retired in M1, where typed
-# stubs (mypy-protobuf) are generated for the v1 API.
-module = ["sightguard.legacy.server", "sightguard.legacy.client", "tests.conftest"]
-disallow_untyped_calls = false

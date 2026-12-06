@@ -1,4 +1,4 @@
-"""SightGuard command-line client (replaces the legacy interactive client).
+"""SightGuard command-line client (replaces the original interactive client).
 
     sightguard transform in.jpg -o out.png --op rotate:90 --op grayscale --thumbnail 128x128
     sightguard keys create --scope transform --expires-days 90
