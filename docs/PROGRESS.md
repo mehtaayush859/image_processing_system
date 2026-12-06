@@ -1,6 +1,6 @@
 # PROGRESS
 
-**Current phase:** 5 — complete, waiting at **Gate 5** (approve `03-architecture.md`, `adr/`, `04-threat-model.md`, K8s-in-MVP).
+**Current phase:** 7 — implementing **M0 Foundation** on `feat/m0-foundation`. Gate 5 passed 2026-12-06 (K8s in MVP).
 Gates 0 and 2 passed 2026-12-05.
 **Branch:** `docs/phase-0-audit` (from `main` @ `02d43d4`). Nothing pushed.
 
