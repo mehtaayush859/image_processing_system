@@ -50,7 +50,9 @@ A crafted file can turn a parse into heap corruption.
 - Earlier examples: GHSA-cfh3-3jmp-rvhc / CVE-2026-25990 (PSD out-of-bounds write, fixed 12.1.1).
   GHSA-xg8h-j46f-w952 / CVE-2025-48379 (BCn encoding write overflow, fixed 11.3.0). Same source.
 - Note: the ~50 IDs in the CVE-2026-112xxx range are unusually high numbers. They come straight from
-  GitHub's advisory records, but I did not cross-check them on NVD (NVD lookups timed out).
+  GitHub's advisory records. On NVD I confirmed CVE-2026-96637 (published 2026-10-21; SPIDER `seek()`
+  bomb-check bypass, "Prior to 13.0.0") at https://nvd.nist.gov/vuln/detail/CVE-2026-96637 (accessed 2026-12-05).
+  The NVD lookup for CVE-2026-112398 timed out, so the 112xxx IDs are not NVD-confirmed (**UNVERIFIED** on NVD).
 - Mitigation:
   - Pin `Pillow>=13.0.0` with hashes.
   - Always call `Image.open(fp, formats=["PNG","JPEG","WEBP"])`. The `formats` argument "can be used to
