@@ -61,5 +61,6 @@ make sast    # Semgrep CE (Docker)
 ```
 
 The test suite includes attack regressions: transform and decompression bombs, disallowed formats, polyglots, an
-auth matrix, filename fuzzing and log injection. A contract suite runs every case over both REST and gRPC. The original
-gRPC server and client remain under `sightguard.legacy` until they are retired.
+auth matrix, filename fuzzing and log injection. A contract suite runs every case over both REST and gRPC.
+The original two-file gRPC server and interactive client were retired in M1; every operation they offered is
+available through the v1 API and the `sightguard` CLI (rotate left/right = `rotate:-90` / `rotate:90`).

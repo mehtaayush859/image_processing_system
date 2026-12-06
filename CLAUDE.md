@@ -26,7 +26,7 @@ Read `docs/HANDOFF.md` (full context) and `docs/PROGRESS.md` (current state) fir
 
 ## Code layout & commands
 - `src/sightguard/`: `imaging/` (pure ops + limits), `sandbox.py`, `auth.py`, `config.py`, `service.py`,
-  `api/{rest,grpc}/`, `cli.py`; legacy in `legacy/`. `proto/` (stubs generated, never committed), `tests/`.
+  `api/{rest,grpc}/`, `cli.py`. `proto/` (stubs generated, never committed), `tests/`.
 - Tooling: uv (`.venv/bin/uv` locally), `make proto|lint|type|test|audit|sast|check|docker`.
 - Routine edits: a smaller model (e.g. Sonnet) is fine; use the large model for design/security review.
 

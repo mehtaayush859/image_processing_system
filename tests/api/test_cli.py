@@ -1,4 +1,4 @@
-"""New cross-platform CLI (replaces the legacy interactive client)."""
+"""New cross-platform CLI (replaces the original interactive client)."""
 
 from __future__ import annotations
 
