@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.audit-requirements.txt
+
+# Generated protobuf/gRPC stubs (built from proto/ by `make proto`)
+src/sightguard/**/*_pb2.py
+src/sightguard/**/*_pb2.pyi
+src/sightguard/**/*_pb2_grpc.py
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Client outputs and OS noise
+*.png
+!examples/**/*.png
+!tests/fixtures/**/*.png
+.DS_Store

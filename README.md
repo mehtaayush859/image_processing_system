@@ -1,17 +1,37 @@
-# image_processing_system
-This is an simple backend system where user provides the image as input in (jpg, jpeg, png) format and perform specific operations and get the specific output as expected.
+# SightGuard
 
-#Steps to Run Program
+**Guarding what AI models see.** It provides secure image ingestion, multimodal search, and agent tools hardened
+against prompt injection.
 
-1. Run the server.py file on CLI. # python server.py
-2. Run the client.py file in other CLI terminal. # python client.py
-3. After running client file, it will as for input as, provide file_path (try content root, absolute path if any doesnt't work). Make sure path is coorect and provide the path of image.
-4. It will load original image first and defalt viewer for windows, and then will ask to perform operation like rotate, resize etc.
-5. Provide the inputs coorectly, other wise it will how invalid and ask again.
-6. After completing user operations, finally provide "done" string as stated in terminal.
-7. The code will complete its execution and will show the updated image with all processed operations.
-8. If thumbnail is present it will also pop up and user should have a look at it.
-9. You can verify the operations performed on terminal in client side.
-10. If, necessary the server also maintains and displays the logs/action performed on image in its terminal.
-11. After execution close the server file.
-12. If want, to re run again, follow the steps again.
+> Status: early development (milestone M0, Foundation). Right now the repo contains the original gRPC image
+> server and CLI client, repackaged, typed and tested. See `docs/` for the audit, research, architecture,
+> threat model and milestone plan.
+
+## Quick start (legacy server)
+
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync --frozen          # install pinned dependencies
+make proto                # generate gRPC stubs from proto/
+uv run sightguard-legacy-server          # listens on 127.0.0.1:50051
+uv run sightguard-legacy-client          # in another terminal; try examples/sample.jpg
+```
+
+Supported operations are flip horizontal and vertical, rotate, grayscale, resize, and thumbnail. Results are written to the
+current directory as `final_processed_image.png` and `final_thumbnail.png`.
+
+### Docker
+
+```bash
+make docker
+docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:50051:50051 sightguard:dev
+```
+
+## Development
+
+```bash
+make check   # ruff lint and format check, mypy --strict, pytest with coverage gate, pip-audit
+```
+
+Known bugs from the audit (B1, B2, B4) are pinned as strict `xfail` tests and fixed in milestone M1.
