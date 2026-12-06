@@ -4,7 +4,7 @@ Image Processing System → being rebuilt into a secure, AI-powered image servic
 Owner: Ayush (SWE → security engineering, AI/agent security focus).
 
 ## Resume here
-Read `docs/HANDOFF.md` (full context) and `docs/PROGRESS.md` (current state) first. Findings live in `docs/`.
+Read `docs/HANDOFF.md` (full context) and `docs/PROGRESS.md` (current state) first. Findings live in `docs/` (local-only, gitignored).
 
 ## Workflow rules
 - Phased with gates; stop at each gate and wait for "continue". Phases 0–5: write only under `docs/`.

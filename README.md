@@ -4,8 +4,7 @@
 against prompt injection.
 
 > Status: early development (milestone M0, Foundation). Right now the repo contains the original gRPC image
-> server and CLI client, repackaged, typed and tested. See `docs/` for the audit, research, architecture,
-> threat model and milestone plan.
+> server and CLI client, repackaged, typed and tested.
 
 ## Quick start (legacy server)
 
