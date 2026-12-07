@@ -1,19 +1,27 @@
 """gRPC API (sightguard.v1.ImageService). Auth is enforced by an interceptor, deny-by-default:
-a method absent from METHOD_SCOPES and PUBLIC_METHODS is refused."""
+a method absent from METHOD_SCOPES and PUBLIC_METHODS is refused.
+
+The interceptor wraps each scoped handler so it can see the peer address (for the per-IP rate
+limit) and authenticates *before* the request message is deserialised. The authenticated
+principal reaches the servicer through a ContextVar; a servicer reached without one refuses.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from typing import Final, NoReturn, cast, override
+from urllib.parse import unquote
 
 import grpc
+from google.protobuf.message import DecodeError
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 
 from sightguard.api.errors import GRPC_STATUS
-from sightguard.auth import Scope
+from sightguard.auth import Principal, Scope
 from sightguard.config import Settings
-from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.imaging import (
     Axis,
     Flip,
@@ -34,12 +42,33 @@ ERROR_CODE_KEY: Final = "sightguard-error-code"
 SERVICE_NAME: Final = pb.DESCRIPTOR.services_by_name["ImageService"].full_name
 METHOD_SCOPES: Final = {f"/{SERVICE_NAME}/Transform": Scope.TRANSFORM}
 PUBLIC_METHODS: Final = frozenset({"/grpc.health.v1.Health/Check", "/grpc.health.v1.Health/Watch"})
+RETRY_AFTER_KEY: Final = "retry-after"
 ENVELOPE_BYTES = 64 * 1024
+_PRINCIPAL: ContextVar[Principal] = ContextVar("sightguard_principal")
 
 
 def abort(context: grpc.ServicerContext, err: SightGuardError) -> NoReturn:
-    context.set_trailing_metadata(((ERROR_CODE_KEY, err.code.value),))
+    trailers = [(ERROR_CODE_KEY, err.code.value)]
+    if isinstance(err, RateLimitedError):
+        trailers.append((RETRY_AFTER_KEY, str(err.retry_after)))
+    context.set_trailing_metadata(tuple(trailers))
     context.abort(GRPC_STATUS[err.code], err.message)
+
+
+def peer_host(peer: str) -> str:
+    """Host part of a gRPC peer string: ``ipv4:1.2.3.4:5``, ``ipv6:%5B::1%5D:5``, ``unix:...``."""
+    kind, _, address = unquote(peer).partition(":")
+    if kind in {"ipv4", "ipv6"}:
+        return address.rsplit(":", 1)[0].strip("[]")
+    return peer
+
+
+def current_principal() -> Principal:
+    """The principal the interceptor authenticated for this call."""
+    try:
+        return _PRINCIPAL.get()
+    except LookupError as exc:  # reached without the interceptor: refuse (defence in depth)
+        raise SightGuardError(ErrorCode.UNAUTHENTICATED, "missing or invalid API key") from exc
 
 
 def _denied[Req, Resp](err: SightGuardError) -> grpc.RpcMethodHandler[Req, Resp]:
@@ -65,16 +94,37 @@ class AuthInterceptor(grpc.ServerInterceptor):
         scope = METHOD_SCOPES.get(method)
         if scope is None:  # deny by default, even for methods that exist but have no scope
             return _denied(SightGuardError(ErrorCode.PERMISSION_DENIED, "method not allowed"))
+        handler = continuation(handler_call_details)
+        # Scoped methods are generated unary handlers; anything else is refused.
+        if handler is None or handler.unary_unary is None or handler.request_deserializer is None:
+            return _denied(SightGuardError(ErrorCode.PERMISSION_DENIED, "method not allowed"))
         metadata = dict(handler_call_details.invocation_metadata or ())
-        header = metadata.get("authorization")
-        try:
-            principal = self.service.authorize(
-                header if isinstance(header, str) else None, scope, TRANSPORT
-            )
-        except SightGuardError as err:
-            return _denied(err)
-        log_event("grpc_authorized", method=method, key_id=principal.key_id)
-        return continuation(handler_call_details)
+        raw_header = metadata.get("authorization")
+        header = raw_header if isinstance(raw_header, str) else None
+        behaviour, deserialize = handler.unary_unary, handler.request_deserializer
+        service = self.service
+
+        def authorized(raw: bytes, context: grpc.ServicerContext) -> Resp:
+            try:
+                principal = service.authorize(header, scope, TRANSPORT, peer_host(context.peer()))
+                request = deserialize(raw)
+            except SightGuardError as err:
+                abort(context, err)
+            except DecodeError:
+                abort(context, SightGuardError(ErrorCode.INVALID_REQUEST, "malformed message"))
+            log_event("grpc_authorized", method=method, key_id=principal.key_id)
+            token = _PRINCIPAL.set(principal)
+            try:
+                return behaviour(request, context)
+            finally:
+                _PRINCIPAL.reset(token)
+
+        return cast(
+            "grpc.RpcMethodHandler[Req, Resp]",
+            grpc.unary_unary_rpc_method_handler(
+                authorized, response_serializer=handler.response_serializer
+            ),
+        )
 
 
 def _to_op(op: pb.Op) -> Op:
@@ -110,11 +160,8 @@ class ImageServiceServicer(pb_grpc.ImageServiceServicer):
     def Transform(
         self, request: pb.TransformRequest, context: grpc.ServicerContext
     ) -> pb.TransformResponse:
-        metadata = dict(context.invocation_metadata() or ())
-        header = metadata.get("authorization")
         try:
-            # The interceptor already checked; re-derive the principal here (defence in depth).
-            principal = self.service.keys.authenticate(header if isinstance(header, str) else None)
+            principal = current_principal()
             result = self.service.transform(principal, request.image, to_spec(request), TRANSPORT)
         except SightGuardError as err:
             abort(context, err)
@@ -162,7 +209,11 @@ def create_server(
 def main() -> None:
     configure_logging()
     settings = Settings()  # type: ignore[call-arg]  # values come from the environment
-    server, port = create_server(settings)
+    service = ImageService(settings)
+    server, port = create_server(settings, service)
     server.start()
     log_event("grpc_started", bind=settings.grpc_bind, port=port, tls=settings.tls is not None)
-    server.wait_for_termination()
+    try:
+        server.wait_for_termination()
+    finally:
+        service.close()

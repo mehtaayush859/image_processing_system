@@ -1,32 +1,114 @@
-"""Transport-agnostic application service shared by REST and gRPC (one behaviour, two APIs)."""
+"""Transport-agnostic application service shared by REST and gRPC (one behaviour, two APIs).
+
+``authorize`` is the single front door for every protected call:
+
+1. per-IP rate limit (before any key work, so brute force and audit writes are bounded),
+2. authenticate the API key (env list or Postgres, depending on the mode),
+3. check the scope (deny by default),
+4. per-key rate limit.
+
+Denials are logged and, in storage mode, written to the audit log (SR-42).
+"""
 
 from __future__ import annotations
 
 import logging
 import time
 
-from sightguard.auth import KeyStore, Principal, Scope
+from sightguard.assets import AssetService, audit_ip
+from sightguard.auth import ApiKeyRecord, KeyLookup, KeyStore, Principal, Scope
 from sightguard.config import Settings
-from sightguard.errors import SightGuardError
+from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.imaging import TransformResult, TransformSpec
 from sightguard.logs import log_event
+from sightguard.ratelimit import RateLimiter
 from sightguard.sandbox import Sandbox
+from sightguard.storage.blobs import LocalBlobStore
+from sightguard.storage.db import Database
+from sightguard.storage.migrate import check_current
+from sightguard.storage.repositories import AuditEvent, KeyRepository
+
+UNKNOWN_CLIENT = "unknown"
+
+
+def _key_lookup(db: Database) -> KeyLookup:
+    """Read the key on every request, so revocation takes effect immediately (no cache)."""
+
+    def lookup(key_id: str) -> ApiKeyRecord | None:
+        with db.transaction() as conn:
+            return KeyRepository(conn).find(key_id)
+
+    return lookup
 
 
 class ImageService:
     def __init__(self, settings: Settings, sandbox: Sandbox | None = None) -> None:
         self.limits = settings.limits
-        self.keys: KeyStore = settings.key_store()
         self.sandbox = sandbox or Sandbox(settings.limits)
+        rl = settings.rate_limits
+        self.ip_limiter = RateLimiter(rl.ip_per_minute, rl.ip_burst)
+        self.key_limiter = RateLimiter(rl.key_per_minute, rl.key_burst)
+        pepper = settings.api_key_pepper.get_secret_value()
+        self.db: Database | None = None
+        self.assets: AssetService | None = None
+        if settings.database_url is None or settings.blob_dir is None:
+            self.keys = KeyStore.from_records(pepper, settings.api_keys)
+            return
+        db = Database(settings.database_url.get_secret_value(), pool_size=settings.db_pool_size)
+        db.open()
+        ready = False
+        try:
+            with db.transaction() as conn:
+                check_current(conn)  # refuse to serve on a stale or newer schema
+            ready = True
+        finally:
+            if not ready:
+                db.close()
+        self.db = db
+        self.keys = KeyStore(pepper, _key_lookup(db))
+        self.assets = AssetService(
+            db, LocalBlobStore(settings.blob_dir), self.sandbox, settings.max_assets_per_owner
+        )
 
-    def authorize(self, authorization: str | None, scope: Scope, transport: str) -> Principal:
-        """Authenticate and check one scope. Failures are logged without any header content."""
+    def close(self) -> None:
+        if self.db is not None:
+            self.db.close()
+
+    def _limit(self, limiter: RateLimiter, key: str, kind: str, transport: str) -> None:
+        try:
+            limiter.acquire(key)
+        except RateLimitedError:
+            log_event("rate_limited", logging.WARNING, transport=transport, limit=kind)
+            raise
+
+    def authorize(
+        self,
+        authorization: str | None,
+        scope: Scope,
+        transport: str,
+        client_ip: str | None = None,
+    ) -> Principal:
+        """Rate-limit, authenticate and check one scope. Header content is never logged."""
+        self._limit(self.ip_limiter, client_ip or UNKNOWN_CLIENT, "ip", transport)
+        principal: Principal | None = None
         try:
             principal = self.keys.authenticate(authorization)
             principal.require(scope)
         except SightGuardError as err:
             log_event("auth_denied", logging.WARNING, transport=transport, code=err.code)
+            if self.assets is not None and err.code is not ErrorCode.UNAVAILABLE:
+                self.assets.record(
+                    AuditEvent(
+                        action="auth.denied",
+                        outcome=err.code,
+                        transport=transport,
+                        key_id=principal.key_id if principal else None,
+                        owner_id=principal.owner_id if principal else None,
+                        client_ip=audit_ip(client_ip),
+                    )
+                )
             raise
+        self._limit(self.key_limiter, principal.key_id, "key", transport)
         return principal
 
     def transform(

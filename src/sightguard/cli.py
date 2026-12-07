@@ -1,10 +1,14 @@
 """SightGuard command-line client (replaces the original interactive client).
 
     sightguard transform in.jpg -o out.png --op rotate:90 --op grayscale --thumbnail 128x128
-    sightguard keys create --scope transform --expires-days 90
+    sightguard keys create --scope transform --expires-days 90          # stateless: env record
+    sightguard db migrate                                               # storage mode (admin)
+    sightguard keys create --db --owner alice --scope assets:read --scope assets:write
+    sightguard keys revoke 0123456789ab
 
 The API key is read from SIGHTGUARD_API_KEY, never from arguments (which leak into shell history
-and process listings).
+and process listings). Database commands use SIGHTGUARD_ADMIN_DATABASE_URL: the admin role owns
+the schema and is the only one allowed to create or revoke keys; the servers never get it.
 """
 
 from __future__ import annotations
@@ -17,13 +21,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import grpc
+import psycopg
 
 from sightguard.api.grpc.server import ERROR_CODE_KEY
 from sightguard.auth import Scope, generate_key
+from sightguard.storage.migrate import MigrationError, migrate
+from sightguard.storage.repositories import (
+    OWNER_NAME_RE,
+    AuditEvent,
+    AuditRepository,
+    KeyRepository,
+    OwnerRepository,
+)
 from sightguard.v1 import image_service_pb2 as pb
 from sightguard.v1 import image_service_pb2_grpc as pb_grpc
 
 DEFAULT_TARGET = "localhost:50052"
+ADMIN_URL_ENV = "SIGHTGUARD_ADMIN_DATABASE_URL"
 _OP_HELP = "use flip:horizontal|vertical, rotate:DEG, grayscale or resize:WxH"
 _FLIP_AXES = {"horizontal": pb.Flip.AXIS_HORIZONTAL, "vertical": pb.Flip.AXIS_VERTICAL}
 
@@ -68,9 +82,20 @@ def _parser() -> argparse.ArgumentParser:
     keys = sub.add_parser("keys", help="manage API keys").add_subparsers(
         dest="action", required=True
     )
-    create = keys.add_parser("create", help="print a new key and its server-side record")
+    create = keys.add_parser("create", help="create a key (env record, or stored with --db)")
     create.add_argument("--scope", type=Scope, action="append", default=[], dest="scopes")
     create.add_argument("--expires-days", type=int)
+    create.add_argument(
+        "--db", action="store_true", help=f"store it in Postgres (${ADMIN_URL_ENV})"
+    )
+    create.add_argument("--owner", help="owner (tenant) name, created on first use; needs --db")
+    revoke = keys.add_parser("revoke", help="revoke a stored key; takes effect immediately")
+    revoke.add_argument("key_id", help="the 12 hex characters after 'sg_'")
+
+    db = sub.add_parser("db", help="database administration").add_subparsers(
+        dest="action", required=True
+    )
+    db.add_parser("migrate", help="apply pending schema migrations")
     return parser
 
 
@@ -134,18 +159,90 @@ def _transform(args: argparse.Namespace) -> int:
     return 0
 
 
+class _CliError(Exception):
+    """A message for the user; printed without a traceback."""
+
+
+def _admin_connect() -> psycopg.Connection:
+    """Connect with the admin URL (migrations and key administration, never the servers)."""
+    url = os.environ.get(ADMIN_URL_ENV)
+    if not url:
+        raise _CliError(f"set {ADMIN_URL_ENV}")
+    try:
+        return psycopg.connect(url)
+    except psycopg.OperationalError as err:
+        raise _CliError("cannot connect to the database") from err
+
+
 def _keys_create(args: argparse.Namespace) -> int:
     pepper = os.environ.get("SIGHTGUARD_API_KEY_PEPPER")
     if not pepper:
         return _fail("set SIGHTGUARD_API_KEY_PEPPER (the same value the server uses)")
+    if args.db != bool(args.owner):
+        return _fail("--db and --owner go together")
     expires = datetime.now(UTC) + timedelta(days=args.expires_days) if args.expires_days else None
-    key, record = generate_key(pepper, args.scopes, expires)
-    print(json.dumps({"key": key, "record": record.model_dump(mode="json")}, indent=2))
+    if not args.db:
+        key, record = generate_key(pepper, args.scopes, expires)
+        print(json.dumps({"key": key, "record": record.model_dump(mode="json")}, indent=2))
+        return 0
+    if not OWNER_NAME_RE.fullmatch(args.owner):
+        return _fail("owner names are 1-64 chars of a-z, 0-9, '_', '.', '-'")
+    with _admin_connect() as conn:
+        owner_id = OwnerRepository(conn).ensure(args.owner)
+        key, record = generate_key(pepper, args.scopes, expires, owner_id)
+        KeyRepository(conn).insert(record)
+        AuditRepository(conn).insert(
+            AuditEvent("key.issue", "ok", "cli", key_id=record.id, owner_id=owner_id)
+        )
+    print(
+        json.dumps(
+            {
+                "key": key,
+                "key_id": record.id,
+                "owner": args.owner,
+                "owner_id": owner_id,
+                "scopes": sorted(record.scopes),
+                "expires_at": expires.isoformat() if expires else None,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _keys_revoke(args: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        owner_id = KeyRepository(conn).revoke(args.key_id)
+        if owner_id is None:
+            return _fail(f"no active key {args.key_id!r}")
+        AuditRepository(conn).insert(
+            AuditEvent("key.revoke", "ok", "cli", key_id=args.key_id, owner_id=owner_id)
+        )
+    print(f"revoked {args.key_id}")
+    return 0
+
+
+def _db_migrate() -> int:
+    with _admin_connect() as conn:
+        try:
+            applied = migrate(conn)
+        except MigrationError as err:
+            return _fail(str(err))
+    print(f"applied {applied}" if applied else "database is up to date")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command == "transform":
-        return _transform(args)
-    return _keys_create(args)
+    try:
+        match (args.command, getattr(args, "action", None)):
+            case ("transform", _):
+                return _transform(args)
+            case ("keys", "create"):
+                return _keys_create(args)
+            case ("keys", "revoke"):
+                return _keys_revoke(args)
+            case _:
+                return _db_migrate()
+    except _CliError as err:
+        return _fail(str(err))

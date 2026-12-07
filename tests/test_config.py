@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from sightguard.auth import Scope, generate_key
+from sightguard.auth import KeyStore, Scope, generate_key
 from sightguard.config import Settings, is_loopback
 
 PEPPER = "e" * 40
@@ -24,7 +24,8 @@ def test_loads_keys_and_nested_limits_from_env(env: pytest.MonkeyPatch) -> None:
     env.setenv("SIGHTGUARD_LIMITS__MAX_OPS", "3")
     settings = Settings()  # type: ignore[call-arg]
     assert settings.limits.max_ops == 3
-    assert settings.key_store().authenticate(f"Bearer {key}").key_id == record.id
+    store = KeyStore.from_records(PEPPER, settings.api_keys)
+    assert store.authenticate(f"Bearer {key}").key_id == record.id
 
 
 def test_pepper_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -66,4 +67,39 @@ def test_tls_files_come_in_pairs(env: pytest.MonkeyPatch, tmp_path: Path) -> Non
     cert.write_text("x")
     env.setenv("SIGHTGUARD_TLS_CERT_FILE", str(cert))
     with pytest.raises(ValueError, match="both"):
+        Settings()  # type: ignore[call-arg]
+
+
+def test_storage_mode_needs_url_and_blob_dir(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://app@127.0.0.1/sightguard")
+    with pytest.raises(ValueError, match="blob_dir"):
+        Settings()  # type: ignore[call-arg]
+    env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
+    settings = Settings()  # type: ignore[call-arg]
+    assert settings.database_url is not None
+    assert "app@" not in repr(settings)  # the URL can hold a password: kept secret
+
+
+def test_env_keys_refused_in_storage_mode(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, record = generate_key(PEPPER, {Scope.TRANSFORM})
+    env.setenv("SIGHTGUARD_API_KEYS", f"[{record.model_dump_json()}]")
+    env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://app@127.0.0.1/sightguard")
+    env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="api_keys must be empty"):
+        Settings()  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("scope", [Scope.ASSETS_READ, Scope.ASSETS_WRITE])
+def test_env_keys_cannot_hold_asset_scopes(env: pytest.MonkeyPatch, scope: Scope) -> None:
+    _, record = generate_key(PEPPER, {Scope.TRANSFORM, scope})
+    env.setenv("SIGHTGUARD_API_KEYS", f"[{record.model_dump_json()}]")
+    with pytest.raises(ValueError, match="transform"):
+        Settings()  # type: ignore[call-arg]
+
+
+def test_rate_limits_from_env(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SIGHTGUARD_RATE_LIMITS__KEY_BURST", "5")
+    assert Settings().rate_limits.key_burst == 5  # type: ignore[call-arg]
+    env.setenv("SIGHTGUARD_RATE_LIMITS__IP_PER_MINUTE", "0")
+    with pytest.raises(ValueError, match="greater than 0"):
         Settings()  # type: ignore[call-arg]
