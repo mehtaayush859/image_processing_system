@@ -41,3 +41,6 @@ CLAUDE.md
 .idea/
 *.swp
 *.log
+
+# Local blob store (storage mode)
+data/

@@ -84,7 +84,7 @@ def test_keys_create(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixt
     assert main(["keys", "create", "--scope", "transform", "--expires-days", "30"]) == 0
     out = json.loads(capsys.readouterr().out)
     record = ApiKeyRecord.model_validate(out["record"])
-    principal = KeyStore(PEPPER, [record]).authenticate(f"Bearer {out['key']}")
+    principal = KeyStore.from_records(PEPPER, [record]).authenticate(f"Bearer {out['key']}")
     assert principal.key_id == record.id
     assert record.expires_at is not None
 

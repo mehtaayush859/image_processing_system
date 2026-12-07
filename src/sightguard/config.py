@@ -1,4 +1,11 @@
-"""Configuration from environment variables only (prefix ``SIGHTGUARD_``); no secrets in files."""
+"""Configuration from environment variables only (prefix ``SIGHTGUARD_``); no secrets in files.
+
+Two modes, chosen by ``SIGHTGUARD_DATABASE_URL``:
+
+* **stateless** (unset): keys come from ``SIGHTGUARD_API_KEYS``; only ``transform`` is served.
+* **storage** (set): keys, owners, assets and audit events live in Postgres, image bytes under
+  ``SIGHTGUARD_BLOB_DIR``. Env keys are refused, so there is exactly one source of truth.
+"""
 
 from __future__ import annotations
 
@@ -6,11 +13,12 @@ import ipaddress
 from pathlib import Path
 from typing import Self
 
-from pydantic import Field, FilePath, SecretStr, model_validator
+from pydantic import Field, FilePath, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, KeyStore
+from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, Scope
 from sightguard.imaging import Limits
+from sightguard.ratelimit import RateLimits
 
 
 def _host_of(bind: str) -> str:
@@ -41,6 +49,12 @@ class Settings(BaseSettings):
     # Escape hatch for TLS terminated elsewhere (e.g. a service mesh). Off by default.
     allow_insecure_bind: bool = False
     limits: Limits = Field(default_factory=Limits)
+    rate_limits: RateLimits = Field(default_factory=RateLimits)
+    # Storage mode. The URL is for the least-privilege app role (see storage/migrations).
+    database_url: SecretStr | None = None
+    db_pool_size: PositiveInt = 10
+    blob_dir: Path | None = None
+    max_assets_per_owner: PositiveInt = 1000
 
     @property
     def tls(self) -> tuple[Path, Path] | None:
@@ -48,8 +62,16 @@ class Settings(BaseSettings):
             return self.tls_cert_file, self.tls_key_file
         return None
 
-    def key_store(self) -> KeyStore:
-        return KeyStore(self.api_key_pepper.get_secret_value(), self.api_keys)
+    @model_validator(mode="after")
+    def _one_key_source(self) -> Self:
+        """Env keys are stateless: no owner, so no asset scopes, and never mixed with DB keys."""
+        if (self.database_url is None) != (self.blob_dir is None):
+            raise ValueError("set both database_url and blob_dir, or neither")
+        if self.database_url is not None and self.api_keys:
+            raise ValueError("api_keys must be empty when database_url is set (keys are in the DB)")
+        if any(r.scopes - {Scope.TRANSFORM} or r.owner_id for r in self.api_keys):
+            raise ValueError("env api_keys may only hold the 'transform' scope and no owner")
+        return self
 
     @model_validator(mode="after")
     def _require_tls_off_loopback(self) -> Self:

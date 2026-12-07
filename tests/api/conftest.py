@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 import grpc
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -20,11 +21,16 @@ from sightguard.cli import rpc_error_code
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode
 from sightguard.imaging import Limits
+from sightguard.ratelimit import RateLimits
 from sightguard.v1 import image_service_pb2 as pb
 from sightguard.v1 import image_service_pb2_grpc as pb_grpc
 
 PEPPER = "test-pepper-" + "x" * 32
 TEST_LIMITS = Limits(max_bytes=200_000, wall_seconds=10.0)
+# The contract suite sends many requests from one client; rate limiting has its own tests.
+NO_RATE_LIMITS = RateLimits(
+    ip_per_minute=100_000, ip_burst=100_000, key_per_minute=100_000, key_burst=100_000
+)
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,7 @@ def keys_and_settings() -> tuple[Keys, Settings]:
         api_keys=[transform_rec, none_rec],
         grpc_bind="127.0.0.1:0",
         limits=TEST_LIMITS,
+        rate_limits=NO_RATE_LIMITS,
     )
     return Keys(transform_key, none_key), settings
 
@@ -177,3 +184,13 @@ def transport(
     if request.param == "rest":
         return RestTransport(rest_client)
     return GrpcTransport(pb_grpc.ImageServiceStub(grpc_channel))
+
+
+def operations(app: FastAPI) -> list[tuple[str, str]]:
+    """Every (METHOD, path) the app serves, from its OpenAPI schema.
+
+    FastAPI >= 0.165 wraps included routers lazily, so ``app.routes`` no longer lists the
+    /v1 routes; the generated schema is the public, complete view.
+    """
+    paths: dict[str, dict[str, object]] = app.openapi()["paths"]
+    return [(method.upper(), path) for path, item in paths.items() for method in item]

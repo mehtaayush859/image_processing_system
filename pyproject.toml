@@ -14,6 +14,8 @@ dependencies = [
     "uvicorn>=0.55.0",            # ASGI server for the REST API
     "python-multipart>=0.0.34",   # multipart upload parsing for FastAPI (latest: past DoS fixes)
     "pydantic-settings>=2.16.4",  # env-only configuration
+    "psycopg[binary]>=3.3.9",     # Postgres driver (typed, server-side params); binary wheels for cp314
+    "psycopg-pool>=3.3.3",        # thread-safe connection pool shared by REST and gRPC
 ]
 
 [project.scripts]

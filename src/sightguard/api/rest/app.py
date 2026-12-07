@@ -1,15 +1,21 @@
-"""REST API (FastAPI). Every route under /v1 requires an API key; only PUBLIC_PATHS are open."""
+"""REST API (FastAPI). Every route under /v1 requires an API key; only PUBLIC_PATHS are open.
+
+Asset routes are mounted only in storage mode (a database is configured); in stateless mode
+they do not exist, so there is nothing to misconfigure.
+"""
 
 from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Final
 
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
@@ -18,13 +24,21 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sightguard import __version__
 from sightguard.api.errors import HTTP_STATUS
-from sightguard.api.rest.schemas import ErrorOut, TransformOut, TransformSpecIn
+from sightguard.api.rest.schemas import (
+    AssetOut,
+    AssetPageOut,
+    ErrorOut,
+    TransformOut,
+    TransformSpecIn,
+)
+from sightguard.assets import AssetService, Caller
 from sightguard.auth import Principal
 from sightguard.auth import Scope as KeyScope
 from sightguard.config import Settings
-from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.logs import configure_logging
 from sightguard.service import ImageService
+from sightguard.storage.repositories import AssetRecord
 
 TRANSPORT: Final = "rest"
 PUBLIC_PATHS: Final = frozenset({"/healthz", "/openapi.json", "/docs", "/docs/oauth2-redirect"})
@@ -32,10 +46,19 @@ MULTIPART_OVERHEAD = 64 * 1024  # boundaries, headers and the JSON spec field
 ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     status: {"model": ErrorOut} for status in sorted(set(HTTP_STATUS.values()))
 }
+# Served image bytes are a download, never something the browser should render or sniff.
+CONTENT_HEADERS: Final = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "private, no-store",
+}
 
 
-def error_response(code: ErrorCode, message: str) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if code is ErrorCode.UNAUTHENTICATED else None
+def error_response(
+    code: ErrorCode, message: str, headers: dict[str, str] | None = None
+) -> JSONResponse:
+    if code is ErrorCode.UNAUTHENTICATED:
+        headers = {"WWW-Authenticate": "Bearer"}
     body = {"error": {"code": code.value, "message": message}}
     return JSONResponse(body, status_code=HTTP_STATUS[code], headers=headers)
 
@@ -75,26 +98,129 @@ def _service(request: Request) -> ImageService:
     return service
 
 
+def _assets(request: Request) -> AssetService:
+    assets: AssetService = request.app.state.assets
+    return assets
+
+
+def _client_ip(request: Request) -> str | None:
+    # proxy_headers=False: this is the TCP peer, not a spoofable X-Forwarded-For value.
+    return request.client.host if request.client else None
+
+
 def require_scope(scope: KeyScope) -> Callable[[Request], Principal]:
     """Dependency factory: authenticate the caller and require one scope (deny by default)."""
 
     def dependency(request: Request) -> Principal:
-        return _service(request).authorize(request.headers.get("authorization"), scope, TRANSPORT)
+        return _service(request).authorize(
+            request.headers.get("authorization"), scope, TRANSPORT, _client_ip(request)
+        )
 
     return dependency
 
 
 TransformCaller = Annotated[Principal, Depends(require_scope(KeyScope.TRANSFORM))]
+AssetReader = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_READ))]
+AssetWriter = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_WRITE))]
+
+
+def _caller(request: Request, principal: Principal) -> Caller:
+    return Caller(principal, TRANSPORT, _client_ip(request))
+
+
+async def _form_file(request: Request) -> tuple[bytes, str]:
+    """Read the multipart ``image`` file and optional ``spec`` field, only after auth."""
+    try:
+        form = await request.form(max_files=1, max_fields=1, max_part_size=MULTIPART_OVERHEAD)
+    except StarletteHTTPException as exc:
+        raise SightGuardError(ErrorCode.INVALID_REQUEST, "malformed multipart body") from exc
+    upload, raw_spec = form.get("image"), form.get("spec", "{}")
+    if not isinstance(upload, UploadFile) or not isinstance(raw_spec, str):
+        raise SightGuardError(ErrorCode.INVALID_REQUEST, "expected a file field 'image'")
+    return await upload.read(), raw_spec
+
+
+def _asset_out(record: AssetRecord) -> AssetOut:
+    return AssetOut(
+        id=record.id,
+        source_format=record.source_format,
+        width=record.width,
+        height=record.height,
+        size_bytes=record.size_bytes,
+        sha256=record.sha256,
+        status=record.status,
+        created_at=record.created_at,
+    )
+
+
+def _asset_routes(v1: APIRouter) -> None:
+    @v1.post("/assets", status_code=201, response_model=AssetOut, tags=["assets"])
+    async def create_asset(request: Request, principal: AssetWriter) -> AssetOut:
+        """Multipart form with one file field, `image`. Stored as a metadata-free PNG."""
+        data, _ = await _form_file(request)
+        record = await run_in_threadpool(_assets(request).create, _caller(request, principal), data)
+        return _asset_out(record)
+
+    @v1.get("/assets", response_model=AssetPageOut, tags=["assets"])
+    def list_assets(
+        request: Request,
+        principal: AssetReader,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> AssetPageOut:
+        """Your assets, newest first. `limit` is 1-100; pass `next_cursor` as `cursor`."""
+        page = _assets(request).page(_caller(request, principal), limit, cursor)
+        return AssetPageOut(items=[_asset_out(r) for r in page.items], next_cursor=page.next_cursor)
+
+    @v1.get("/assets/{asset_id}", response_model=AssetOut, tags=["assets"])
+    def get_asset(request: Request, principal: AssetReader, asset_id: str) -> AssetOut:
+        return _asset_out(_assets(request).get(_caller(request, principal), asset_id))
+
+    @v1.get(
+        "/assets/{asset_id}/content",
+        response_class=Response,
+        responses={200: {"content": {"image/png": {}}}},
+        tags=["assets"],
+    )
+    def get_asset_content(request: Request, principal: AssetReader, asset_id: str) -> Response:
+        """The stored PNG, as a download."""
+        data = _assets(request).content(_caller(request, principal), asset_id)
+        headers = {
+            **CONTENT_HEADERS,
+            "Content-Disposition": f'attachment; filename="{asset_id}.png"',
+        }
+        return Response(data, media_type="image/png", headers=headers)
+
+    @v1.delete("/assets/{asset_id}", status_code=204, response_class=Response, tags=["assets"])
+    def delete_asset(request: Request, principal: AssetWriter, asset_id: str) -> Response:
+        _assets(request).delete(_caller(request, principal), asset_id)
+        return Response(status_code=204)
 
 
 def create_app(settings: Settings, service: ImageService | None = None) -> FastAPI:
-    app = FastAPI(title="SightGuard", version=__version__, redoc_url=None)
-    app.state.service = service or ImageService(settings)
+    svc = service or ImageService(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        if service is None:  # close only what this app created
+            svc.close()
+
+    app = FastAPI(title="SightGuard", version=__version__, redoc_url=None, lifespan=lifespan)
+    app.state.service = svc
+    app.state.assets = svc.assets
     app.add_middleware(BodyLimitMiddleware, max_body=settings.limits.max_bytes + MULTIPART_OVERHEAD)
 
     @app.exception_handler(SightGuardError)
     async def _domain_error(_: Request, exc: SightGuardError) -> JSONResponse:
-        return error_response(exc.code, exc.message)
+        headers = (
+            {"Retry-After": str(exc.retry_after)} if isinstance(exc, RateLimitedError) else None
+        )
+        return error_response(exc.code, exc.message, headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
+        return error_response(ErrorCode.INVALID_REQUEST, "invalid request parameters")
 
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict[str, str]:
@@ -109,18 +235,11 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     ) -> TransformOut:
         """Multipart form: `image` (file) and `spec` (JSON, e.g. `{"ops": [...]}`)."""
         # Parsed only after authentication; the route declares no body params on purpose.
-        try:
-            form = await request.form(max_files=1, max_fields=1, max_part_size=MULTIPART_OVERHEAD)
-        except StarletteHTTPException as exc:
-            raise SightGuardError(ErrorCode.INVALID_REQUEST, "malformed multipart body") from exc
-        upload, raw_spec = form.get("image"), form.get("spec", "{}")
-        if not isinstance(upload, UploadFile) or not isinstance(raw_spec, str):
-            raise SightGuardError(ErrorCode.INVALID_REQUEST, "expected fields 'image' and 'spec'")
+        data, raw_spec = await _form_file(request)
         try:
             spec = TransformSpecIn.model_validate(json.loads(raw_spec)).to_domain()
         except (json.JSONDecodeError, ValidationError) as exc:
             raise SightGuardError(ErrorCode.INVALID_REQUEST, "invalid spec") from exc
-        data = await upload.read()
         result = await run_in_threadpool(
             _service(request).transform, principal, data, spec, TRANSPORT
         )
@@ -131,6 +250,8 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
             height=result.height,
         )
 
+    if svc.assets is not None:
+        _asset_routes(v1)
     app.include_router(v1)
     return app
 

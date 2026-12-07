@@ -7,7 +7,6 @@ import json
 import logging
 
 import pytest
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -15,7 +14,7 @@ from hypothesis import strategies as st
 from sightguard.api.rest.app import PUBLIC_PATHS, create_app
 from sightguard.config import Settings
 from sightguard.logs import JsonFormatter
-from tests.api.conftest import TEST_LIMITS, Keys
+from tests.api.conftest import TEST_LIMITS, Keys, operations
 from tests.images import marker_png
 
 
@@ -23,15 +22,14 @@ def test_every_route_requires_auth_unless_allowlisted(settings: Settings) -> Non
     """AB8: deny by default. A new route without auth fails this test."""
     app = create_app(settings)
     client = TestClient(app)
-    routes = [r for r in app.routes if isinstance(r, APIRoute)]
-    assert routes
-    for route in routes:
-        for method in route.methods or ():
-            resp = client.request(method, route.path)
-            if route.path in PUBLIC_PATHS:
-                assert resp.status_code != 401, route.path
-            else:
-                assert resp.status_code == 401, (method, route.path)
+    ops = operations(app)
+    assert ("POST", "/v1/transform") in ops
+    for method, path in ops:
+        resp = client.request(method, path)
+        if path in PUBLIC_PATHS:
+            assert resp.status_code != 401, path
+        else:
+            assert resp.status_code == 401, (method, path)
 
 
 def test_healthz_is_public(rest_client: TestClient) -> None:

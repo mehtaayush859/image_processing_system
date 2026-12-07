@@ -6,6 +6,7 @@ return identical errors for the same request.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -89,6 +90,22 @@ class TransformOut(BaseModel):
     thumbnail: str | None = Field(description="Base64 PNG, if requested")
     width: int
     height: int
+
+
+class AssetOut(BaseModel):
+    id: str = Field(description="Server-generated ULID")
+    source_format: str = Field(description="Format of the upload: jpeg, png or webp")
+    width: int
+    height: int
+    size_bytes: int = Field(description="Size of the stored PNG (metadata stripped)")
+    sha256: str = Field(description="SHA-256 of the uploaded bytes")
+    status: str
+    created_at: datetime
+
+
+class AssetPageOut(BaseModel):
+    items: list[AssetOut]
+    next_cursor: str | None = Field(description="Pass as `cursor` for the next page")
 
 
 class ErrorDetail(BaseModel):

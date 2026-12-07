@@ -13,7 +13,7 @@ PEPPER = "p" * 32
 
 
 def store_with(*records: ApiKeyRecord) -> KeyStore:
-    return KeyStore(PEPPER, records)
+    return KeyStore.from_records(PEPPER, records)
 
 
 def auth_code(store: KeyStore, header: str | None) -> ErrorCode:
@@ -38,7 +38,10 @@ def test_secret_has_256_bits_and_is_not_stored() -> None:
 
 def test_hash_depends_on_pepper() -> None:
     key, record = generate_key(PEPPER, {Scope.TRANSFORM})
-    assert auth_code(KeyStore("q" * 32, [record]), f"Bearer {key}") is ErrorCode.UNAUTHENTICATED
+    assert (
+        auth_code(KeyStore.from_records("q" * 32, [record]), f"Bearer {key}")
+        is ErrorCode.UNAUTHENTICATED
+    )
 
 
 @pytest.mark.parametrize(
@@ -80,4 +83,33 @@ def test_scope_check_is_deny_by_default() -> None:
 
 def test_short_pepper_is_rejected() -> None:
     with pytest.raises(ValueError, match="pepper"):
-        KeyStore("short", [])
+        KeyStore.from_records("short", [])
+
+
+def test_revoked_key() -> None:
+    key, record = generate_key(PEPPER, {Scope.TRANSFORM})
+    revoked = record.model_copy(update={"revoked_at": datetime.now(UTC)})
+    assert auth_code(store_with(revoked), f"Bearer {key}") is ErrorCode.UNAUTHENTICATED
+
+
+def test_principal_carries_owner() -> None:
+    owner = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    key, record = generate_key(PEPPER, {Scope.ASSETS_READ}, owner_id=owner)
+    principal = store_with(record).authenticate(f"Bearer {key}")
+    assert principal.require_owner(Scope.ASSETS_READ) == owner
+
+
+def test_require_owner_needs_scope_and_owner() -> None:
+    key, record = generate_key(PEPPER, {Scope.ASSETS_READ})  # stateless key: no owner
+    principal = store_with(record).authenticate(f"Bearer {key}")
+    with pytest.raises(SightGuardError) as exc:
+        principal.require_owner(Scope.ASSETS_READ)
+    assert exc.value.code is ErrorCode.PERMISSION_DENIED
+    with pytest.raises(SightGuardError) as exc:
+        principal.require_owner(Scope.ASSETS_WRITE)
+    assert exc.value.code is ErrorCode.PERMISSION_DENIED
+
+
+def test_owner_id_must_be_a_ulid() -> None:
+    with pytest.raises(ValueError, match="owner_id"):
+        generate_key(PEPPER, set(), owner_id="../other")
