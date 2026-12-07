@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -76,3 +77,23 @@ class LocalBlobStore:
             path.unlink(missing_ok=True)
         except OSError as exc:
             raise _unavailable("delete", exc) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class AssetBlobs:
+    """Both places an asset's bytes can be, under the same asset ID.
+
+    ``incoming`` holds the raw upload until the worker has normalised (or rejected) it; it may
+    still carry EXIF and GPS, so it is never served. ``stored`` holds the normalised PNG.
+    """
+
+    stored: BlobStore
+    incoming: BlobStore
+
+    @classmethod
+    def local(cls, root: Path) -> AssetBlobs:
+        return cls(LocalBlobStore(root), LocalBlobStore(root / "incoming"))
+
+    def delete_all(self, key: str) -> None:
+        self.stored.delete(key)
+        self.incoming.delete(key)

@@ -8,10 +8,11 @@ asset by ID alone. Queries use server-side parameters only, never string formatt
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import class_row
 
 from sightguard.auth import ApiKeyRecord, Scope
@@ -26,25 +27,45 @@ _QUOTA_LOCK_CLASS = 1  # two-int advisory-lock space, separate from the migratio
 class AssetRecord:
     id: str
     owner_id: str
-    sha256: str
+    sha256: str  # of the upload: the idempotency key
     source_format: str
-    width: int
-    height: int
-    size_bytes: int
     status: str
+    status_reason: str | None
+    width: int | None  # derived fields: set by the worker when the asset becomes ready
+    height: int | None
+    size_bytes: int | None
+    content_sha256: str | None
+    captured_at: datetime | None
     created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
 class NewAsset:
-    """What the service knows before insert; owner, status and timestamp are set by ``create``."""
+    """What the API knows at upload time; the worker fills in the rest."""
 
     id: str
     sha256: str
     source_format: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReadyAsset:
+    """The derived fields the worker records when normalisation succeeds."""
+
     width: int
     height: int
     size_bytes: int
+    content_sha256: str
+    captured_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    """A claimed ingest job. ``attempts`` is the fencing token for finishing it."""
+
+    asset_id: str
+    owner_id: str
+    attempts: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,22 +148,36 @@ class KeyRepository:
         return None if row is None else str(row[0])
 
 
+_ASSET_COLUMNS = sql.SQL(", ").join(sql.Identifier(f.name) for f in fields(AssetRecord))
+
+
 class AssetRepository:
     def __init__(self, conn: psycopg.Connection) -> None:
         self._conn = conn
 
-    def _query(self) -> psycopg.Cursor[AssetRecord]:
-        return self._conn.cursor(row_factory=class_row(AssetRecord))
+    def _one(self, query: sql.Composed, params: tuple[object, ...]) -> AssetRecord | None:
+        cur = self._conn.cursor(row_factory=class_row(AssetRecord))
+        return cur.execute(query, params).fetchone()
 
-    def create(self, owner_id: str, asset: NewAsset, max_assets: int) -> AssetRecord:
-        """Insert ``asset`` with status ``received`` unless the owner is at quota.
+    def create(self, owner_id: str, asset: NewAsset, max_assets: int) -> tuple[AssetRecord, bool]:
+        """Insert ``asset`` as ``received``; return ``(record, created)``.
 
-        A per-owner advisory lock serialises count-then-insert, so concurrent uploads cannot
-        overshoot the quota.
+        Idempotent per owner and upload hash: if the owner already has these bytes, the existing
+        asset is returned with ``created=False`` and the quota is not charged. A per-owner
+        advisory lock serialises check-then-insert, so concurrent uploads can neither overshoot
+        the quota nor race the unique ``(owner_id, sha256)`` index.
         """
         self._conn.execute(
             "SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_QUOTA_LOCK_CLASS, owner_id)
         )
+        existing = self._one(
+            sql.SQL("SELECT {} FROM assets WHERE owner_id = %s AND sha256 = %s").format(
+                _ASSET_COLUMNS
+            ),
+            (owner_id, asset.sha256),
+        )
+        if existing is not None:
+            return existing, False
         count = _returned(
             self._conn.execute(
                 "SELECT count(*) FROM assets WHERE owner_id = %s", (owner_id,)
@@ -152,55 +187,122 @@ class AssetRepository:
             raise SightGuardError(
                 ErrorCode.QUOTA_EXCEEDED, f"asset quota reached ({max_assets}); delete some first"
             )
-        return _returned(
-            self._query()
-            .execute(
-                "INSERT INTO assets "
-                "(id, owner_id, sha256, source_format, width, height, size_bytes, status) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, 'received') "
-                "RETURNING id, owner_id, sha256, source_format, width, height, size_bytes, "
-                "status, created_at",
-                (
-                    asset.id,
-                    owner_id,
-                    asset.sha256,
-                    asset.source_format,
-                    asset.width,
-                    asset.height,
-                    asset.size_bytes,
-                ),
-            )
-            .fetchone()
+        created = self._one(
+            sql.SQL(
+                "INSERT INTO assets (id, owner_id, sha256, source_format, status) "
+                "VALUES (%s, %s, %s, %s, 'received') RETURNING {}"
+            ).format(_ASSET_COLUMNS),
+            (asset.id, owner_id, asset.sha256, asset.source_format),
         )
+        return _returned(created), True
 
     def get(self, owner_id: str, asset_id: str) -> AssetRecord | None:
-        return (
-            self._query()
-            .execute(
-                "SELECT id, owner_id, sha256, source_format, width, height, size_bytes, "
-                "status, created_at FROM assets WHERE owner_id = %s AND id = %s",
-                (owner_id, asset_id),
-            )
-            .fetchone()
+        return self._one(
+            sql.SQL("SELECT {} FROM assets WHERE owner_id = %s AND id = %s").format(_ASSET_COLUMNS),
+            (owner_id, asset_id),
         )
 
     def page(self, owner_id: str, limit: int, before: str | None) -> list[AssetRecord]:
         """Newest first. ``before`` is the last ID of the previous page (keyset pagination)."""
-        return (
-            self._query()
-            .execute(
-                "SELECT id, owner_id, sha256, source_format, width, height, size_bytes, "
-                "status, created_at FROM assets "
-                "WHERE owner_id = %s AND (%s::text IS NULL OR id < %s) "
-                "ORDER BY id DESC LIMIT %s",
-                (owner_id, before, before, limit),
-            )
-            .fetchall()
-        )
+        cur = self._conn.cursor(row_factory=class_row(AssetRecord))
+        return cur.execute(
+            sql.SQL(
+                "SELECT {} FROM assets WHERE owner_id = %s AND (%s::text IS NULL OR id < %s) "
+                "ORDER BY id DESC LIMIT %s"
+            ).format(_ASSET_COLUMNS),
+            (owner_id, before, before, limit),
+        ).fetchall()
 
     def delete(self, owner_id: str, asset_id: str) -> bool:
         cur = self._conn.execute(
             "DELETE FROM assets WHERE owner_id = %s AND id = %s", (owner_id, asset_id)
+        )
+        return cur.rowcount == 1
+
+    def mark_ready(self, owner_id: str, asset_id: str, ready: ReadyAsset) -> None:
+        """Worker only: the app role has no UPDATE on assets."""
+        self._conn.execute(
+            "UPDATE assets SET status = 'ready', width = %s, height = %s, size_bytes = %s, "
+            "content_sha256 = %s, captured_at = %s WHERE owner_id = %s AND id = %s",
+            (
+                ready.width,
+                ready.height,
+                ready.size_bytes,
+                ready.content_sha256,
+                ready.captured_at,
+                owner_id,
+                asset_id,
+            ),
+        )
+
+    def mark_rejected(self, owner_id: str, asset_id: str, reason: str) -> None:
+        """Worker only. ``reason`` is an error code, never free text."""
+        self._conn.execute(
+            "UPDATE assets SET status = 'rejected', status_reason = %s "
+            "WHERE owner_id = %s AND id = %s",
+            (reason, owner_id, asset_id),
+        )
+
+
+class JobRepository:
+    """The ingest queue (ADR-0012): at-least-once delivery with leases and fencing."""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self._conn = conn
+
+    def enqueue(self, asset_id: str) -> None:
+        """Called in the transaction that inserts the asset, so neither exists without the other."""
+        self._conn.execute("INSERT INTO ingest_jobs (asset_id) VALUES (%s)", (asset_id,))
+
+    def claim(self, lease_seconds: float, max_attempts: int) -> Job | None:
+        """Take the next due job, or a crashed worker's job whose lease expired.
+
+        ``SKIP LOCKED`` lets many workers claim concurrently without blocking or double-claiming.
+        Attempts are counted here, at claim time, so a job that crashes its worker still uses
+        them up instead of looping forever.
+        """
+        row = self._conn.execute(
+            "UPDATE ingest_jobs AS j SET state = 'running', attempts = j.attempts + 1, "
+            "locked_until = now() + make_interval(secs => %s), updated_at = now() "
+            "FROM assets AS a "
+            "WHERE a.id = j.asset_id AND j.asset_id = ("
+            "  SELECT asset_id FROM ingest_jobs "
+            "  WHERE (state = 'queued' AND run_after <= now()) "
+            "     OR (state = 'running' AND locked_until < now() AND attempts < %s) "
+            "  ORDER BY run_after LIMIT 1 FOR UPDATE SKIP LOCKED"
+            ") RETURNING j.asset_id, a.owner_id, j.attempts",
+            (lease_seconds, max_attempts),
+        ).fetchone()
+        return None if row is None else Job(*row)
+
+    def reap(self, max_attempts: int) -> list[Job]:
+        """Fail jobs whose lease expired after their last allowed attempt (crashed every time)."""
+        rows = self._conn.execute(
+            "UPDATE ingest_jobs AS j SET state = 'failed', locked_until = NULL, "
+            "last_error = 'lease_expired', updated_at = now() "
+            "FROM assets AS a "
+            "WHERE a.id = j.asset_id AND j.state = 'running' AND j.locked_until < now() "
+            "AND j.attempts >= %s RETURNING j.asset_id, a.owner_id, j.attempts",
+            (max_attempts,),
+        ).fetchall()
+        return [Job(*row) for row in rows]
+
+    def finish(self, job: Job, *, failed_with: str | None = None) -> bool:
+        """Mark the job done (or failed). False if this claim no longer owns it (fenced)."""
+        cur = self._conn.execute(
+            "UPDATE ingest_jobs SET state = %s, last_error = %s, locked_until = NULL, "
+            "updated_at = now() WHERE asset_id = %s AND state = 'running' AND attempts = %s",
+            ("failed" if failed_with else "done", failed_with, job.asset_id, job.attempts),
+        )
+        return cur.rowcount == 1
+
+    def retry(self, job: Job, error: str, delay_seconds: float) -> bool:
+        """Release the job for another attempt after ``delay_seconds``. False if fenced."""
+        cur = self._conn.execute(
+            "UPDATE ingest_jobs SET state = 'queued', last_error = %s, locked_until = NULL, "
+            "run_after = now() + make_interval(secs => %s), updated_at = now() "
+            "WHERE asset_id = %s AND state = 'running' AND attempts = %s",
+            (error, delay_seconds, job.asset_id, job.attempts),
         )
         return cur.rowcount == 1
 

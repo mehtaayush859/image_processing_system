@@ -23,7 +23,7 @@ from sightguard.imaging import TransformResult, TransformSpec
 from sightguard.logs import log_event
 from sightguard.ratelimit import RateLimiter
 from sightguard.sandbox import Sandbox
-from sightguard.storage.blobs import LocalBlobStore
+from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import check_current
 from sightguard.storage.repositories import AuditEvent, KeyRepository
@@ -67,7 +67,7 @@ class ImageService:
         self.db = db
         self.keys = KeyStore(pepper, _key_lookup(db))
         self.assets = AssetService(
-            db, LocalBlobStore(settings.blob_dir), self.sandbox, settings.max_assets_per_owner
+            db, AssetBlobs.local(settings.blob_dir), settings.max_assets_per_owner
         )
 
     def close(self) -> None:

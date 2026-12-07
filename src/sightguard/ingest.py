@@ -1,0 +1,198 @@
+"""The ingest worker: turns ``received`` uploads into ``ready`` (or ``rejected``) assets (M3).
+
+One job at a time per process; run more processes for parallelism (claims use SKIP LOCKED).
+Delivery is at least once, so every step is idempotent (see docs/concepts/m3-idempotency.md):
+
+1. reap jobs whose worker died on their last allowed attempt -> ``rejected: processing_failed``,
+2. claim the next job (lease + attempt counted),
+3. normalise the raw upload in the sandbox (decode, orient, strip metadata, re-encode PNG),
+4. store the PNG under the asset ID (atomic rename: rewriting it on a retry is harmless),
+5. in one transaction: fenced job update + asset status + audit event,
+6. delete the raw upload.
+
+Failures: permanent errors (the file itself is bad) reject at once; transient ones (busy, storage
+down, time limit, crash) are retried with exponential backoff until ``max_attempts``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import signal
+import threading
+import time
+from collections.abc import Callable
+from types import FrameType
+
+from sightguard.config import IngestSettings, WorkerSettings
+from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.imaging import Limits, Normalized, normalize
+from sightguard.logs import configure_logging, log_event
+from sightguard.sandbox import Sandbox
+from sightguard.storage.blobs import AssetBlobs
+from sightguard.storage.db import Database
+from sightguard.storage.migrate import check_current
+from sightguard.storage.repositories import (
+    AssetRepository,
+    AuditEvent,
+    AuditRepository,
+    Job,
+    JobRepository,
+    ReadyAsset,
+)
+
+type Normalizer = Callable[[bytes, Limits], Normalized]
+
+# The upload itself is bad: retrying cannot help.
+PERMANENT = frozenset(
+    {
+        ErrorCode.UNSUPPORTED_FORMAT,
+        ErrorCode.CORRUPT_IMAGE,
+        ErrorCode.PAYLOAD_TOO_LARGE,
+        ErrorCode.LIMIT_EXCEEDED,
+    }
+)
+PROCESSING_FAILED = "processing_failed"  # status_reason once retries are used up
+
+
+def _event(job: Job, outcome: str) -> AuditEvent:
+    return AuditEvent(
+        action="asset.ingest",
+        outcome=outcome,
+        transport="worker",
+        owner_id=job.owner_id,
+        asset_id=job.asset_id,
+    )
+
+
+class IngestWorker:
+    def __init__(
+        self,
+        db: Database,
+        blobs: AssetBlobs,
+        sandbox: Sandbox,
+        settings: IngestSettings,
+        normalizer: Normalizer = normalize,
+    ) -> None:
+        self.db = db
+        self.blobs = blobs
+        self.sandbox = sandbox
+        self.settings = settings
+        self.normalizer = normalizer  # must be picklable: it runs in the sandbox child
+
+    def run(self, stop: threading.Event) -> None:
+        """Process jobs until ``stop`` is set; the job in hand is always finished first."""
+        log_event("worker_started")
+        while not stop.is_set():
+            try:
+                worked = self.run_once()
+            except SightGuardError as err:  # DB or disk outage: the lease protects the job
+                log_event("worker_error", logging.WARNING, code=err.code)
+                worked = False
+            if not worked:
+                stop.wait(self.settings.poll_seconds)
+        log_event("worker_stopped")
+
+    def run_once(self) -> bool:
+        """Reap, then process at most one job. True if a job was processed."""
+        self._reap()
+        with self.db.transaction() as conn:
+            job = JobRepository(conn).claim(self.settings.lease_seconds, self.settings.max_attempts)
+        if job is None:
+            return False
+        started = time.perf_counter()
+        outcome = self._process(job)
+        log_event(
+            "ingest",
+            asset_id=job.asset_id,
+            attempt=job.attempts,
+            outcome=outcome,
+            duration_ms=round((time.perf_counter() - started) * 1000, 1),
+        )
+        return True
+
+    def _process(self, job: Job) -> str:
+        try:
+            result = self.sandbox.call(self.normalizer, self.blobs.incoming.get(job.asset_id))
+            self.blobs.stored.put(job.asset_id, result.image)
+        except SightGuardError as err:
+            return self._failed(job, err.code)
+        ready = ReadyAsset(
+            width=result.width,
+            height=result.height,
+            size_bytes=len(result.image),
+            content_sha256=hashlib.sha256(result.image).hexdigest(),
+            captured_at=result.captured_at,
+        )
+        with self.db.transaction() as conn:
+            owned = JobRepository(conn).finish(job)
+            if owned:
+                AssetRepository(conn).mark_ready(job.owner_id, job.asset_id, ready)
+                AuditRepository(conn).insert(_event(job, "ok"))
+        if not owned:
+            return self._lost(job)
+        self.blobs.incoming.delete(job.asset_id)
+        return "ok"
+
+    def _failed(self, job: Job, code: ErrorCode) -> str:
+        """Reject on a permanent error or the last attempt; otherwise schedule a retry."""
+        final = code in PERMANENT or job.attempts >= self.settings.max_attempts
+        reason = code.value if code in PERMANENT else PROCESSING_FAILED
+        delay = self.settings.retry_base_seconds * 2 ** (job.attempts - 1)
+        with self.db.transaction() as conn:
+            jobs = JobRepository(conn)
+            owned = jobs.finish(job, failed_with=code) if final else jobs.retry(job, code, delay)
+            if owned and final:
+                AssetRepository(conn).mark_rejected(job.owner_id, job.asset_id, reason)
+                AuditRepository(conn).insert(_event(job, reason))
+        if not owned:
+            return self._lost(job)
+        if final:
+            self.blobs.delete_all(job.asset_id)  # raw upload, and a PNG if storing it failed late
+            return reason
+        return f"retry:{code}"
+
+    def _lost(self, job: Job) -> str:
+        """Our claim was superseded: the asset was deleted, or our lease expired and another
+        worker took over. Only in the first case are our bytes garbage."""
+        with self.db.transaction() as conn:
+            gone = AssetRepository(conn).get(job.owner_id, job.asset_id) is None
+        if gone:
+            self.blobs.delete_all(job.asset_id)
+        log_event("ingest_claim_lost", logging.WARNING, asset_id=job.asset_id, deleted=gone)
+        return "lost"
+
+    def _reap(self) -> None:
+        with self.db.transaction() as conn:
+            reaped = JobRepository(conn).reap(self.settings.max_attempts)
+            for job in reaped:
+                AssetRepository(conn).mark_rejected(job.owner_id, job.asset_id, PROCESSING_FAILED)
+                AuditRepository(conn).insert(_event(job, PROCESSING_FAILED))
+        for job in reaped:
+            self.blobs.delete_all(job.asset_id)
+            log_event("ingest_reaped", logging.WARNING, asset_id=job.asset_id)
+
+
+def main() -> None:
+    """Entry point ``sightguard-worker``. SIGTERM/SIGINT stop it after the current job."""
+    configure_logging()
+    settings = WorkerSettings()  # type: ignore[call-arg]  # values come from the environment
+    db = Database(settings.database_url.get_secret_value(), pool_size=settings.db_pool_size)
+    db.open()
+    stop = threading.Event()
+
+    def _stop(signum: int, _frame: FrameType | None) -> None:
+        log_event("worker_stopping", signal=signum)
+        stop.set()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    try:
+        with db.transaction() as conn:
+            check_current(conn)
+        worker = IngestWorker(
+            db, AssetBlobs.local(settings.blob_dir), Sandbox(settings.limits), settings.ingest
+        )
+        worker.run(stop)
+    finally:
+        db.close()

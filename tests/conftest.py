@@ -17,7 +17,7 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from sightguard.storage.db import APP_ROLE
+from sightguard.storage.db import APP_ROLE, WORKER_ROLE
 from sightguard.storage.migrate import migrate
 
 ADMIN_URL_ENV = "SIGHTGUARD_TEST_ADMIN_DATABASE_URL"
@@ -27,6 +27,7 @@ ADMIN_URL_ENV = "SIGHTGUARD_TEST_ADMIN_DATABASE_URL"
 class PgUrls:
     admin: str  # table owner: migrations, key admin, test setup and inspection
     app: str  # a login member of sightguard_app: what the servers use
+    worker: str  # a login member of sightguard_worker: what the ingest worker uses
 
 
 @pytest.fixture(scope="session")
@@ -37,26 +38,30 @@ def pg() -> Iterator[PgUrls]:
             pytest.fail(f"{ADMIN_URL_ENV} must be set in CI")
         pytest.skip(f"{ADMIN_URL_ENV} not set (run: docker compose up -d --wait db)")
     suffix = secrets.token_hex(4)
-    dbname, login, password = (
-        f"sightguard_test_{suffix}",
-        f"sg_test_app_{suffix}",
-        secrets.token_hex(16),
-    )
+    dbname = f"sightguard_test_{suffix}"
+    logins = {APP_ROLE: f"sg_test_app_{suffix}", WORKER_ROLE: f"sg_test_worker_{suffix}"}
+    password = secrets.token_hex(16)
     with psycopg.connect(base, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
     admin = make_conninfo(base, dbname=dbname)
     try:
         with psycopg.connect(admin) as conn:
             migrate(conn)
-            conn.execute(
-                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE {}").format(
-                    sql.Identifier(login), sql.Literal(password), sql.Identifier(APP_ROLE)
+            for role, login in logins.items():
+                conn.execute(
+                    sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE {}").format(
+                        sql.Identifier(login), sql.Literal(password), sql.Identifier(role)
+                    )
                 )
-            )
-        yield PgUrls(admin, make_conninfo(base, dbname=dbname, user=login, password=password))
+        urls = {
+            role: make_conninfo(base, dbname=dbname, user=login, password=password)
+            for role, login in logins.items()
+        }
+        yield PgUrls(admin, urls[APP_ROLE], urls[WORKER_ROLE])
     finally:
         with psycopg.connect(base, autocommit=True) as conn:
             conn.execute(
                 sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dbname))
             )
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(login)))
+            for login in logins.values():
+                conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(login)))

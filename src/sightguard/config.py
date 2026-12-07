@@ -5,6 +5,9 @@ Two modes, chosen by ``SIGHTGUARD_DATABASE_URL``:
 * **stateless** (unset): keys come from ``SIGHTGUARD_API_KEYS``; only ``transform`` is served.
 * **storage** (set): keys, owners, assets and audit events live in Postgres, image bytes under
   ``SIGHTGUARD_BLOB_DIR``. Env keys are refused, so there is exactly one source of truth.
+
+The ingest worker (``sightguard-worker``) reads ``WorkerSettings``: the same variable names, but
+its own process, so ``SIGHTGUARD_DATABASE_URL`` there is the worker role's URL.
 """
 
 from __future__ import annotations
@@ -13,7 +16,16 @@ import ipaddress
 from pathlib import Path
 from typing import Self
 
-from pydantic import Field, FilePath, PositiveInt, SecretStr, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    FilePath,
+    NonNegativeFloat,
+    PositiveFloat,
+    PositiveInt,
+    SecretStr,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, Scope
@@ -32,6 +44,36 @@ def is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+class IngestSettings(BaseModel):
+    """Worker queue behaviour (``SIGHTGUARD_INGEST__*``)."""
+
+    model_config = {"frozen": True}
+
+    poll_seconds: PositiveFloat = 1.0  # idle wait between empty claims
+    lease_seconds: PositiveInt = 120  # a crashed worker's job is retried after this
+    max_attempts: PositiveInt = 3  # N5; counted at claim, so crashes count too
+    retry_base_seconds: NonNegativeFloat = 5.0  # backoff: base * 2^(attempt - 1)
+
+
+class WorkerSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="SIGHTGUARD_", env_nested_delimiter="__", extra="ignore", frozen=True
+    )
+
+    database_url: SecretStr  # the sightguard_worker role
+    blob_dir: Path
+    db_pool_size: PositiveInt = 2
+    limits: Limits = Field(default_factory=Limits)
+    ingest: IngestSettings = Field(default_factory=IngestSettings)
+
+    @model_validator(mode="after")
+    def _lease_outlives_a_job(self) -> Self:
+        """A lease shorter than one sandbox run would hand live jobs to a second worker."""
+        if self.ingest.lease_seconds <= self.limits.wall_seconds + self.limits.queue_seconds:
+            raise ValueError("ingest.lease_seconds must exceed limits.wall_seconds + queue_seconds")
+        return self
 
 
 class Settings(BaseSettings):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import secrets
 import struct
 import zlib
 
@@ -63,3 +64,12 @@ def disallowed_formats() -> dict[str, bytes]:
         "pdf": b"%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF",
         "empty": b"",
     }
+
+
+def unique_png() -> bytes:
+    """A marker PNG whose bytes differ on every call (uploads dedupe on identical bytes)."""
+    img = Image.new("RGB", (40, 20), (0, 0, 0))
+    img.putpixel((0, 0), WHITE)
+    img.putpixel((39, 19), tuple(secrets.token_bytes(3)))
+    img.putpixel((38, 19), tuple(secrets.token_bytes(3)))
+    return encode(img)
