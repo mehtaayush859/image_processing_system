@@ -1,4 +1,4 @@
-.PHONY: proto lint format type test audit sast check docker
+.PHONY: proto lint format type test audit sast check docker db-up db-down
 
 UV ?= uv
 
@@ -35,3 +35,9 @@ check: lint type test audit
 
 docker:
 	docker build -t sightguard:dev .
+
+db-up:  # local Postgres + pgvector on 127.0.0.1 (needs .env: see .env.example)
+	docker compose up -d --wait db
+
+db-down:  # stop it; add -v by hand to also delete the data volume
+	docker compose down
