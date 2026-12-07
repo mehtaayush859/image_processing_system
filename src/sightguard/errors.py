@@ -13,12 +13,16 @@ class ErrorCode(StrEnum):
     INVALID_REQUEST = "invalid_request"
     UNAUTHENTICATED = "unauthenticated"
     PERMISSION_DENIED = "permission_denied"
+    NOT_FOUND = "not_found"
+    RATE_LIMITED = "rate_limited"
+    QUOTA_EXCEEDED = "quota_exceeded"
     PAYLOAD_TOO_LARGE = "payload_too_large"
     UNSUPPORTED_FORMAT = "unsupported_format"
     CORRUPT_IMAGE = "corrupt_image"
     LIMIT_EXCEEDED = "limit_exceeded"
     RESOURCE_EXHAUSTED = "resource_exhausted"
     BUSY = "busy"
+    UNAVAILABLE = "unavailable"
     INTERNAL = "internal"
 
 
@@ -30,3 +34,14 @@ class SightGuardError(Exception):
 
     def __reduce__(self) -> tuple[type[SightGuardError], tuple[ErrorCode, str]]:
         return (type(self), (self.code, self.message))
+
+
+class RateLimitedError(SightGuardError):
+    """Too many requests; ``retry_after`` is whole seconds until one more request is allowed."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(ErrorCode.RATE_LIMITED, "rate limit exceeded; retry later")
+        self.retry_after = retry_after
+
+    def __reduce__(self) -> tuple[type[RateLimitedError], tuple[int]]:  # type: ignore[override]
+        return (type(self), (self.retry_after,))
