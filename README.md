@@ -28,8 +28,9 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 |---|---|---|
 | M0 | Packaging, strict tooling, CI, hardened container, characterization tests | Complete |
 | M1 | Hardened core service: gRPC and REST, sandbox, API keys, limits, CLI | Complete |
-| M2 | Postgres and pgvector storage, audit log, key revocation, rate limiting | Next |
-| M3 to M12 | Async ingestion, injection scanner, embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
+| M2 | Postgres and pgvector storage, audit log, key revocation, rate limiting | Complete |
+| M3 | Asynchronous ingestion pipeline | Next |
+| M4 to M12 | Injection scanner, embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -50,8 +51,11 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   - A global concurrency cap.
 - **Safe output:** results are always re-encoded as PNG with metadata (EXIF, GPS, ICC profiles) removed. The original
   bytes are never returned.
-- **Command-line client:** `sightguard transform` for image operations and `sightguard keys create` for key
-  provisioning.
+- **Storage mode (optional, Postgres):** per-owner image storage with strict tenant isolation, API keys in the
+  database with immediate revocation, an append-only audit log, per-owner quotas.
+- **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
+- **Command-line client:** `sightguard transform` for image operations and `sightguard keys create|revoke` and `sightguard db migrate`
+  for administration.
 - **Operational basics:** the standard gRPC health service, `GET /healthz`, OpenAPI documentation at `/docs`, and
   structured JSON logs.
 
@@ -96,6 +100,9 @@ The service applies defence in depth to untrusted file parsing. Each layer assum
 | Sandbox | Child process with `RLIMIT_CPU`, `RLIMIT_AS` (Linux), `RLIMIT_FSIZE=0` and `RLIMIT_CORE=0`; wall-clock kill; concurrency cap | Parser crashes, runaway CPU or memory, file writes |
 | Output | PNG re-encode without metadata; stable error codes with server-written messages | Polyglot payloads, metadata leakage, internal error disclosure |
 | Transport | Loopback bind by default; TLS required for any other interface | Network exposure, plaintext traffic |
+| Tenancy | Owner taken from the key, never the request; every asset query filtered by owner; 404 for other owners' assets | IDOR / broken object-level authorization |
+| Database | Servers use a least-privilege role (insert-only audit log, no key writes); audit log protected by triggers | Key minting or audit tampering after an API compromise |
+| Abuse | Per-IP and per-key token buckets; 429 with `Retry-After` | Key brute force, resource exhaustion |
 | Logging | Single-line JSON with escaped control characters | Log injection and forgery |
 
 **API key design:**
@@ -109,7 +116,9 @@ The service applies defence in depth to untrusted file parsing. Each layer assum
 of memory on the original server. SightGuard rejects the same request with HTTP 422 in about 0.18 seconds.
 
 **Known limitations:**
-- Per-key rate limiting is not yet implemented. It is planned for M2.
+- Rate limits are per process; multiple replicas need a shared store (planned with M10).
+- Tenant isolation is enforced in the repository layer, not with Postgres row-level security.
+- Retention jobs for assets and audit events are not implemented yet.
 - macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
   CPU limits. Linux, containers and Kubernetes enforce all limits.
 
@@ -145,6 +154,25 @@ The command prints a JSON object with two fields:
 export SIGHTGUARD_API_KEYS='[{"id": "...", "hash": "...", "scopes": ["transform"], "expires_at": "..."}]'
 export SIGHTGUARD_API_KEY='sg_...'
 ```
+
+### Storage mode (Postgres)
+
+With a database the server stores images per owner, keeps keys in Postgres (revocable), and writes an audit log.
+Keys then come only from the database; environment keys are refused.
+
+```bash
+cp .env.example .env               # set SIGHTGUARD_DB_ADMIN_PASSWORD and SIGHTGUARD_DB_APP_PASSWORD
+make db-up                         # Postgres 17 + pgvector on 127.0.0.1:5432
+export SIGHTGUARD_ADMIN_DATABASE_URL="postgresql://sightguard_admin:<admin pw>@127.0.0.1:5432/sightguard"
+export SIGHTGUARD_DATABASE_URL="postgresql://sightguard_app:<app pw>@127.0.0.1:5432/sightguard"
+export SIGHTGUARD_BLOB_DIR=./data/blobs
+uv run sightguard db migrate
+uv run sightguard keys create --db --owner alice --scope assets:read --scope assets:write
+uv run sightguard keys revoke <key_id>    # takes effect on the next request
+```
+
+Migrations and key administration use the admin URL. The servers connect as `sightguard_app`, which can read keys
+and only insert audit rows; a trigger also blocks changes to the audit log for every role.
 
 ## Usage
 
@@ -222,6 +250,12 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_LIMITS__CPU_SECONDS` | `20` | CPU budget per request |
 | `SIGHTGUARD_LIMITS__MEMORY_BYTES` | `1610612736` | Address-space limit per request (Linux) |
 | `SIGHTGUARD_LIMITS__MAX_CONCURRENCY` | `4` | Concurrent sandboxed requests |
+| `SIGHTGUARD_DATABASE_URL` / `SIGHTGUARD_BLOB_DIR` | unset | Storage mode; set both (app role URL, blob directory) |
+| `SIGHTGUARD_DB_POOL_SIZE` | `10` | Connections per server process |
+| `SIGHTGUARD_MAX_ASSETS_PER_OWNER` | `1000` | Asset quota per owner |
+| `SIGHTGUARD_RATE_LIMITS__IP_PER_MINUTE` / `__IP_BURST` | `300` / `60` | Per-client-IP limit, applied before authentication |
+| `SIGHTGUARD_RATE_LIMITS__KEY_PER_MINUTE` / `__KEY_BURST` | `120` / `30` | Per-key limit, applied after authentication |
+| `SIGHTGUARD_ADMIN_DATABASE_URL` | unset | CLI only: `db migrate`, `keys create --db`, `keys revoke` |
 
 ## API reference
 
@@ -252,6 +286,16 @@ Errors use a single format:
 {"error": {"code": "limit_exceeded", "message": "output would be 30000x30000; limit is 8192px per side and 25000000 pixels"}}
 ```
 
+Asset routes exist only in storage mode. Another owner's asset is indistinguishable from a missing one (404).
+
+| Route | Scope | Result |
+|---|---|---|
+| `POST /v1/assets` (multipart `image`) | `assets:write` | 201, asset metadata; stores a metadata-free PNG |
+| `GET /v1/assets?limit=&cursor=` | `assets:read` | Newest first; `next_cursor` for the next page |
+| `GET /v1/assets/{id}` | `assets:read` | Asset metadata |
+| `GET /v1/assets/{id}/content` | `assets:read` | The PNG, as an attachment with `nosniff` |
+| `DELETE /v1/assets/{id}` | `assets:write` | 204 |
+
 ### gRPC
 
 The contract is defined in `proto/sightguard/v1/image_service.proto`:
@@ -279,7 +323,11 @@ and a `sightguard-error-code` trailing-metadata entry that contains the same cod
 | `corrupt_image` | 422 | `INVALID_ARGUMENT` | File cannot be decoded |
 | `limit_exceeded` | 422 | `INVALID_ARGUMENT` | Operation chain exceeds size or count limits |
 | `resource_exhausted` | 422 | `RESOURCE_EXHAUSTED` | Processing exceeded its CPU, memory or time budget |
+| `not_found` | 404 | `NOT_FOUND` | No such asset for this owner |
+| `quota_exceeded` | 409 | `RESOURCE_EXHAUSTED` | Owner reached `max_assets_per_owner` |
+| `rate_limited` | 429 | `RESOURCE_EXHAUSTED` | Rate limit hit; `Retry-After` header / `retry-after` trailer |
 | `busy` | 503 | `UNAVAILABLE` | All sandbox slots in use; retry later |
+| `unavailable` | 503 | `UNAVAILABLE` | Database or blob storage unreachable |
 | `internal` | 500 | `INTERNAL` | Unexpected server error |
 
 ## Project layout
@@ -291,7 +339,11 @@ src/sightguard/
   sandbox.py                  per-request child process with resource limits
   auth.py                     API keys, scopes, constant-time verification
   config.py                   environment-based settings and bind/TLS validation
-  service.py                  transport-independent application service
+  service.py                  transport-independent application service (auth, rate limits)
+  assets.py                   owner-scoped asset operations with audit events
+  storage/                    Postgres pool, migrations (SQL), repositories, local blob store
+  ratelimit.py                token-bucket rate limiter
+  ids.py                      ULID generation and validation
   logs.py                     JSON log formatting
   errors.py                   domain error codes
   api/rest/                   FastAPI application, schemas, body-size middleware
@@ -302,7 +354,10 @@ tests/
   imaging/                    operation correctness, limits, format gate, property-based tests
   api/                        REST/gRPC contract suite, attack regressions, CLI tests
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
-  test_auth.py, test_config.py
+  storage/                    repositories, migrations and blob store on real Postgres
+  test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
+compose.yaml                  local Postgres + pgvector (loopback only)
+deploy/postgres/initdb/       creates the least-privilege app role
 scripts/gen_proto.py          protobuf and typed stub generation
 Dockerfile                    multi-stage, digest-pinned, non-root runtime image
 .github/workflows/ci.yml      lint, type check, tests, dependency audit, secret scan, SAST, image scan
@@ -331,7 +386,7 @@ Every REST route and every gRPC method must require authentication unless it is 
 ### Continuous integration
 
 CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a weekly schedule. It runs:
-- linting, strict type checking, and tests with a coverage threshold;
+- linting, strict type checking, and tests with a coverage threshold, against a Postgres service container;
 - `pip-audit` against the locked dependencies;
 - gitleaks secret scanning;
 - Semgrep static analysis;
@@ -344,7 +399,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M2 | Postgres 17 with pgvector: asset storage, audit log, API keys with revocation, rate limiting |
 | M3 | Asynchronous ingestion pipeline |
 | M4 | Prompt-injection scanner: OCR at the resolutions multimodal models actually see, plus a local classifier |
 | M5 | Image and text embeddings (CLIP, ONNX) with hybrid search |
