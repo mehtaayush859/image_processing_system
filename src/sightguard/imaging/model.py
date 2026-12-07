@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 
@@ -59,6 +60,16 @@ class TransformResult:
     thumbnail: bytes | None
     width: int
     height: int
+
+
+@dataclass(frozen=True, slots=True)
+class Normalized:
+    """An upload made safe to store: PNG without metadata, plus the allowlisted metadata (F2.4)."""
+
+    image: bytes
+    width: int
+    height: int
+    captured_at: datetime | None  # EXIF DateTimeOriginal (camera-local time, no zone)
 
 
 @dataclass(frozen=True, slots=True)

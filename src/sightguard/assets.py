@@ -4,8 +4,10 @@ Every operation is audited (SR-42) with its outcome, including failures such as 
 a valid key probing other owners' IDs is exactly what a reviewer wants to see. On success the
 audit row is written in the same transaction as the change, so a change is never unaudited.
 
-Uploads are normalised in the sandbox before anything is stored (decode, strip metadata,
-re-encode PNG), so the original attacker-controlled bytes are never kept or served (SR-07).
+Uploads are asynchronous (M3). The API only does cheap checks (size, magic bytes), keeps the raw
+bytes in the ``incoming`` blob area and enqueues a job in the same transaction as the asset row.
+The worker (``ingest.py``) decodes in the sandbox and stores a metadata-free PNG; only that PNG is
+ever served (SR-07). Uploads are idempotent per owner and SHA-256 of the bytes.
 """
 
 from __future__ import annotations
@@ -21,20 +23,20 @@ import psycopg
 from sightguard.auth import Principal, Scope
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import is_ulid, new_ulid
-from sightguard.imaging import TransformSpec, sniff_format
-from sightguard.sandbox import Sandbox
-from sightguard.storage.blobs import BlobStore
+from sightguard.imaging import sniff_format
+from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import (
     AssetRecord,
     AssetRepository,
     AuditEvent,
     AuditRepository,
+    JobRepository,
     NewAsset,
 )
 
-NORMALIZE = TransformSpec()  # no ops: decode, apply limits, strip metadata, re-encode as PNG
 MAX_PAGE_SIZE = 100
+READY = "ready"
 
 
 def audit_ip(client_ip: str | None) -> str | None:
@@ -75,13 +77,16 @@ class AssetPage:
     next_cursor: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class Upload:
+    record: AssetRecord
+    created: bool  # False: the owner had already uploaded these bytes (idempotent replay)
+
+
 class AssetService:
-    def __init__(
-        self, db: Database, blobs: BlobStore, sandbox: Sandbox, max_assets_per_owner: int
-    ) -> None:
+    def __init__(self, db: Database, blobs: AssetBlobs, max_assets_per_owner: int) -> None:
         self.db = db
         self.blobs = blobs
-        self.sandbox = sandbox
         self.max_assets_per_owner = max_assets_per_owner
 
     def record(self, event: AuditEvent) -> None:
@@ -103,36 +108,41 @@ class AssetService:
                 self.record(caller.event(action, err.code, owner_id, asset_id))
             raise
 
-    def create(self, caller: Caller, data: bytes) -> AssetRecord:
+    def create(self, caller: Caller, data: bytes) -> Upload:
+        """Accept an upload for ingestion, or return the owner's existing asset for these bytes.
+
+        The raw bytes are written to ``incoming`` before the transaction and removed again if
+        nothing new was committed (duplicate, quota, DB error), so no blob is orphaned.
+        """
         owner = caller.principal.require_owner(Scope.ASSETS_WRITE)
-        asset_id = new_ulid()
         try:
-            source_format = sniff_format(data).lower()
-            normalized = self.sandbox.run(data, NORMALIZE)
+            source_format = sniff_format(data).lower()  # magic bytes only; no decoding here
         except SightGuardError as err:
             self.record(caller.event("asset.create", err.code, owner, None))
             raise
-        self.blobs.put(asset_id, normalized.image)
-        stored = False
+        asset_id = new_ulid()
+        new = NewAsset(asset_id, hashlib.sha256(data).hexdigest(), source_format)
+        self.blobs.incoming.put(asset_id, data)
+        created = False
         try:
-            with self._audited(caller, "asset.create", owner, asset_id) as conn:
-                record = AssetRepository(conn).create(
-                    owner,
-                    NewAsset(
-                        id=asset_id,
-                        sha256=hashlib.sha256(data).hexdigest(),
-                        source_format=source_format,
-                        width=normalized.width,
-                        height=normalized.height,
-                        size_bytes=len(normalized.image),
-                    ),
-                    self.max_assets_per_owner,
+            with self.db.transaction() as conn:
+                record, created = AssetRepository(conn).create(
+                    owner, new, self.max_assets_per_owner
                 )
-            stored = True
-            return record
+                if created:
+                    JobRepository(conn).enqueue(asset_id)
+                outcome = "ok" if created else "duplicate"
+                AuditRepository(conn).insert(
+                    caller.event("asset.create", outcome, owner, record.id)
+                )
+            return Upload(record, created)
+        except SightGuardError as err:
+            if err.code is not ErrorCode.UNAVAILABLE:  # cannot audit while the DB is down
+                self.record(caller.event("asset.create", err.code, owner, None))
+            raise
         finally:
-            if not stored:  # quota, DB error, anything: no orphaned bytes
-                self.blobs.delete(asset_id)
+            if not created:
+                self.blobs.incoming.delete(asset_id)
 
     def get(self, caller: Caller, asset_id: str) -> AssetRecord:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
@@ -142,8 +152,12 @@ class AssetService:
     def content(self, caller: Caller, asset_id: str) -> bytes:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
         with self._audited(caller, "asset.content", owner, _audit_id(asset_id)) as conn:
-            _found(AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None)
-            return self.blobs.get(asset_id)
+            record = _found(
+                AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None
+            )
+            if record.status != READY:
+                raise SightGuardError(ErrorCode.NOT_READY, f"asset is {record.status}, not ready")
+            return self.blobs.stored.get(asset_id)
 
     def page(self, caller: Caller, limit: int, cursor: str | None) -> AssetPage:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
@@ -157,12 +171,16 @@ class AssetService:
         return AssetPage(items, next_cursor)
 
     def delete(self, caller: Caller, asset_id: str) -> None:
-        """Remove the row and the bytes together: if the blob delete fails, the row is kept."""
+        """Remove the row, its job and both blobs; if a blob delete fails, the row is kept.
+
+        A worker still processing the asset notices the row is gone when it tries to finish
+        (its fenced update matches nothing) and removes what it wrote.
+        """
         owner = caller.principal.require_owner(Scope.ASSETS_WRITE)
         with self._audited(caller, "asset.delete", owner, _audit_id(asset_id)) as conn:
             if not (is_ulid(asset_id) and AssetRepository(conn).delete(owner, asset_id)):
                 raise _not_found()
-            self.blobs.delete(asset_id)
+            self.blobs.delete_all(asset_id)
 
 
 def _not_found() -> SightGuardError:

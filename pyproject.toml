@@ -22,6 +22,7 @@ dependencies = [
 sightguard = "sightguard.cli:main"
 sightguard-grpc = "sightguard.api.grpc.server:main"
 sightguard-rest = "sightguard.api.rest.app:main"
+sightguard-worker = "sightguard.ingest:main"
 
 [dependency-groups]
 dev = [

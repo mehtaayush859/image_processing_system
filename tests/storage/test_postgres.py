@@ -1,8 +1,9 @@
-"""Integration tests on real Postgres: migrations, least-privilege role, append-only audit,
-owner-scoped repositories (AB7) and the per-owner quota."""
+"""Integration tests on real Postgres: migrations, least-privilege roles, append-only audit,
+owner-scoped repositories (AB7), idempotent create and the per-owner quota."""
 
 from __future__ import annotations
 
+import secrets
 import threading
 from collections.abc import Iterator
 
@@ -49,11 +50,8 @@ def new_owner(admin: psycopg.Connection) -> str:
 def new_asset(**overrides: object) -> NewAsset:
     fields: dict[str, object] = {
         "id": new_ulid(),
-        "sha256": "a" * 64,
+        "sha256": secrets.token_hex(32),
         "source_format": "png",
-        "width": 4,
-        "height": 3,
-        "size_bytes": 100,
     }
     fields.update(overrides)
     return NewAsset(**fields)  # type: ignore[arg-type]
@@ -116,6 +114,9 @@ def raise_rollback(conn: psycopg.Connection) -> None:
         "VALUES ('aaaaaaaaaaaa', '01ARZ3NDEKTSV4RRFFQ69G5FAV', repeat('a', 64), '{}')",
         "UPDATE api_keys SET revoked_at = NULL",
         "UPDATE assets SET owner_id = owner_id",
+        "UPDATE assets SET status = 'ready'",  # only the worker may (M4: quarantine bypass)
+        "SELECT * FROM ingest_jobs",
+        "UPDATE ingest_jobs SET state = 'done'",
         "SELECT * FROM audit_events",
         "UPDATE audit_events SET outcome = 'ok'",
         "DELETE FROM audit_events",
@@ -200,7 +201,8 @@ def test_owner_filter_on_every_asset_query(app_db: Database, admin: psycopg.Conn
     alice, bob = new_owner(admin), new_owner(admin)
     with app_db.transaction() as conn:
         assets = AssetRepository(conn)
-        created = assets.create(alice, new_asset(), max_assets=10)
+        created, fresh = assets.create(alice, new_asset(), max_assets=10)
+        assert fresh
         assert created.owner_id == alice
         assert created.status == "received"
         assert assets.get(alice, created.id) == created
@@ -219,7 +221,7 @@ def test_pages_are_newest_first_with_keyset_cursor(
     owner = new_owner(admin)
     with app_db.transaction() as conn:
         assets = AssetRepository(conn)
-        ids = [assets.create(owner, new_asset(), max_assets=10).id for _ in range(5)]
+        ids = [assets.create(owner, new_asset(), max_assets=10)[0].id for _ in range(5)]
         first = assets.page(owner, 2, None)
         second = assets.page(owner, 2, first[-1].id)
         rest = assets.page(owner, 2, second[-1].id)
@@ -260,7 +262,7 @@ def test_quota_holds_under_concurrent_uploads(app_db: Database, admin: psycopg.C
 
 @pytest.mark.parametrize(
     "overrides",
-    [{"source_format": "gif"}, {"width": 0}, {"sha256": "nothex"}, {"id": "../../etc/passwd"}],
+    [{"source_format": "gif"}, {"sha256": "nothex"}, {"id": "../../etc/passwd"}],
 )
 def test_asset_constraints(
     app_db: Database, admin: psycopg.Connection, overrides: dict[str, object]
@@ -276,3 +278,68 @@ def test_unreachable_database_is_unavailable() -> None:
         db.open(wait_seconds=0.5)
     assert exc.value.code is ErrorCode.UNAVAILABLE
     db.close()
+
+
+def test_create_is_idempotent_per_owner(app_db: Database, admin: psycopg.Connection) -> None:
+    alice, bob = new_owner(admin), new_owner(admin)
+    digest = secrets.token_hex(32)
+    with app_db.transaction() as conn:
+        assets = AssetRepository(conn)
+        first, created = assets.create(alice, new_asset(sha256=digest), max_assets=1)
+        again, created_again = assets.create(alice, new_asset(sha256=digest), max_assets=1)
+        # The same bytes from another owner are a separate asset: no cross-tenant dedupe oracle.
+        bobs, bob_created = assets.create(bob, new_asset(sha256=digest), max_assets=1)
+    assert (created, created_again, bob_created) == (True, False, True)
+    assert again == first  # and a replay at quota is not refused
+    assert bobs.id != first.id
+
+
+def test_concurrent_identical_uploads_make_one_asset(
+    app_db: Database, admin: psycopg.Connection
+) -> None:
+    owner, digest = new_owner(admin), secrets.token_hex(32)
+    results: list[tuple[str, bool]] = []
+    barrier = threading.Barrier(4)
+
+    def upload() -> None:
+        barrier.wait()
+        with app_db.transaction() as conn:
+            record, created = AssetRepository(conn).create(
+                owner, new_asset(sha256=digest), max_assets=10
+            )
+        results.append((record.id, created))
+
+    threads = [threading.Thread(target=upload) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len({asset_id for asset_id, _ in results}) == 1
+    assert sorted(created for _, created in results) == [False, False, False, True]
+
+
+def test_migration_0002_backfills_m2_assets(
+    pg: PgUrls, admin: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M2 rows were normalised synchronously, so they become ready, not stuck in received."""
+    name = f"sightguard_m2_{secrets.token_hex(4)}"
+    admin.execute(f'CREATE DATABASE "{name}"'.encode())
+    url = psycopg.conninfo.make_conninfo(pg.admin, dbname=name)
+    try:
+        with psycopg.connect(url) as conn:
+            import sightguard.storage.migrate as migrate_module  # noqa: PLC0415
+
+            monkeypatch.setattr(migrate_module, "load_migrations", lambda: load_migrations()[:1])
+            assert migrate(conn) == [1]
+            owner = OwnerRepository(conn).ensure("legacy")
+            conn.execute(
+                "INSERT INTO assets (id, owner_id, sha256, source_format, width, height, "
+                "size_bytes, status) VALUES (%s, %s, %s, 'png', 4, 3, 100, 'received')",
+                (new_ulid(), owner, "b" * 64),
+            )
+            monkeypatch.undo()
+            assert migrate(conn) == [2]
+            row = conn.execute("SELECT status, status_reason FROM assets").fetchone()
+        assert row == ("ready", None)
+    finally:
+        admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)'.encode())

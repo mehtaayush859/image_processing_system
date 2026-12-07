@@ -11,8 +11,9 @@ import math
 import struct
 import warnings
 import zlib
+from datetime import datetime
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.imaging.model import (
@@ -20,6 +21,7 @@ from sightguard.imaging.model import (
     Flip,
     Grayscale,
     Limits,
+    Normalized,
     Op,
     Resize,
     Rotate,
@@ -32,6 +34,8 @@ _MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", "PNG"),
     (b"\xff\xd8\xff", "JPEG"),
 )
+_EXIF_TIME_FORMAT = "%Y:%m:%d %H:%M:%S"
+_EXIF_TIME_LENGTH = 19  # exactly "YYYY:MM:DD HH:MM:SS"; anything longer is not trusted
 # Modes PNG can store as-is; anything else is converted before encoding (fixes B4: CMYK).
 _PNG_MODES = frozenset({"1", "L", "LA", "I", "I;16", "RGB", "RGBA"})
 # Errors Pillow raises for malformed input. Anything else is a bug and surfaces as INTERNAL.
@@ -148,7 +152,30 @@ def _encode_png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _decode(data: bytes, limits: Limits) -> Image.Image:
+def _capture_time(exif: Image.Exif) -> datetime | None:
+    """EXIF DateTimeOriginal if exactly well formed, else None (AB11: never trust raw text)."""
+    value = exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal)
+    if isinstance(value, bytes):
+        value = value.decode("ascii", errors="replace")
+    if not isinstance(value, str):
+        return None
+    value = value.rstrip("\x00")
+    if len(value) != _EXIF_TIME_LENGTH:
+        return None
+    try:
+        return datetime.strptime(value, _EXIF_TIME_FORMAT)  # EXIF has no time zone
+    except ValueError:
+        return None
+
+
+def _decode(data: bytes, limits: Limits) -> tuple[Image.Image, datetime | None]:
+    """Decode the first frame within limits; also return the allowlisted capture time."""
+    if len(data) > limits.max_bytes:
+        raise SightGuardError(
+            ErrorCode.PAYLOAD_TOO_LARGE, f"image exceeds {limits.max_bytes} bytes"
+        )
+    if not data:
+        raise SightGuardError(ErrorCode.UNSUPPORTED_FORMAT, "empty upload")
     fmt = sniff_format(data)
     try:
         with warnings.catch_warnings():
@@ -156,7 +183,8 @@ def _decode(data: bytes, limits: Limits) -> Image.Image:
             opened = Image.open(io.BytesIO(data), formats=[fmt])
             # The header gives the size before any pixel buffer exists (SR-04).
             _check_size(opened.size, limits, "input", ErrorCode.PAYLOAD_TOO_LARGE)
-            opened.load()
+            opened.load()  # first frame only: animations are flattened to one still image
+            captured_at = _capture_time(opened.getexif())
             img = ImageOps.exif_transpose(opened)  # B8: honour camera orientation
     except Image.DecompressionBombError as exc:
         raise SightGuardError(ErrorCode.PAYLOAD_TOO_LARGE, "image has too many pixels") from exc
@@ -164,17 +192,17 @@ def _decode(data: bytes, limits: Limits) -> Image.Image:
         raise SightGuardError(ErrorCode.PAYLOAD_TOO_LARGE, "image has too many pixels") from exc
     except _DECODE_ERRORS as exc:
         raise SightGuardError(ErrorCode.CORRUPT_IMAGE, f"could not decode {fmt} image") from exc
-    return _normalise_mode(img)
+    return _normalise_mode(img), captured_at
+
+
+def normalize(data: bytes, limits: Limits) -> Normalized:
+    """Prepare an upload for storage: decode, orient, drop all metadata but the allowlist."""
+    img, captured_at = _decode(data, limits)
+    return Normalized(_encode_png(img), img.width, img.height, captured_at)
 
 
 def transform(data: bytes, spec: TransformSpec, limits: Limits) -> TransformResult:
-    if len(data) > limits.max_bytes:
-        raise SightGuardError(
-            ErrorCode.PAYLOAD_TOO_LARGE, f"image exceeds {limits.max_bytes} bytes"
-        )
-    if not data:
-        raise SightGuardError(ErrorCode.UNSUPPORTED_FORMAT, "empty upload")
-    img = _decode(data, limits)
+    img, _ = _decode(data, limits)
     bound = simulate(img.size, spec, limits)
 
     for op in spec.ops:

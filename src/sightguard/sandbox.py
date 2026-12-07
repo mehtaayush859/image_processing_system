@@ -20,14 +20,15 @@ import resource
 import sys
 import threading
 from collections.abc import Callable
+from functools import partial
 from multiprocessing.connection import Connection
-from typing import Literal
+from typing import Any, Literal, cast
 
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.imaging import Limits, TransformResult, TransformSpec, transform
 
 type TransformFn = Callable[[bytes, TransformSpec, Limits], TransformResult]
-type _Reply = tuple[Literal["ok"], TransformResult] | tuple[Literal["error"], SightGuardError]
+type _Reply = tuple[Literal["ok"], Any] | tuple[Literal["error"], SightGuardError]
 
 _CONTEXT = multiprocessing.get_context("forkserver")
 _CONTEXT.set_forkserver_preload(["sightguard.imaging"])
@@ -41,13 +42,19 @@ def _set_limits(limits: Limits) -> None:
         resource.setrlimit(resource.RLIMIT_AS, (limits.memory_bytes, limits.memory_bytes))
 
 
+def _with_spec(
+    target: TransformFn, spec: TransformSpec, data: bytes, limits: Limits
+) -> TransformResult:
+    return target(data, spec, limits)
+
+
 def _child(
-    conn: Connection, target: TransformFn, data: bytes, spec: TransformSpec, limits: Limits
+    conn: Connection, fn: Callable[[bytes, Limits], object], data: bytes, limits: Limits
 ) -> None:
     _set_limits(limits)
     reply: _Reply
     try:
-        reply = ("ok", target(data, spec, limits))
+        reply = ("ok", fn(data, limits))
     except SightGuardError as err:
         reply = ("error", err)
     except MemoryError:
@@ -64,21 +71,24 @@ class Sandbox:
         self._slots = threading.BoundedSemaphore(limits.max_concurrency)
 
     def run(self, data: bytes, spec: TransformSpec) -> TransformResult:
+        """Apply ``spec`` to ``data`` with the configured transform target."""
+        return self.call(partial(_with_spec, self.target, spec), data)
+
+    def call[R](self, fn: Callable[[bytes, Limits], R], data: bytes) -> R:
+        """Run ``fn(data, limits)`` in a fresh limited child. ``fn`` must be picklable."""
         if not self._slots.acquire(timeout=self.limits.queue_seconds):
             raise SightGuardError(ErrorCode.BUSY, "server is busy; retry later")
         try:
-            reply = self._run_child(data, spec)
+            reply = self._run_child(fn, data)
         finally:
             self._slots.release()
         if reply[0] == "error":
             raise reply[1]
-        return reply[1]
+        return cast("R", reply[1])
 
-    def _run_child(self, data: bytes, spec: TransformSpec) -> _Reply:
+    def _run_child(self, fn: Callable[[bytes, Limits], object], data: bytes) -> _Reply:
         receiver, sender = _CONTEXT.Pipe(duplex=False)
-        proc = _CONTEXT.Process(
-            target=_child, args=(sender, self.target, data, spec, self.limits), daemon=True
-        )
+        proc = _CONTEXT.Process(target=_child, args=(sender, fn, data, self.limits), daemon=True)
         proc.start()
         sender.close()
         try:

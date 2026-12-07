@@ -94,12 +94,15 @@ class TransformOut(BaseModel):
 
 class AssetOut(BaseModel):
     id: str = Field(description="Server-generated ULID")
-    source_format: str = Field(description="Format of the upload: jpeg, png or webp")
-    width: int
-    height: int
-    size_bytes: int = Field(description="Size of the stored PNG (metadata stripped)")
-    sha256: str = Field(description="SHA-256 of the uploaded bytes")
-    status: str
+    status: str = Field(description="received (processing), ready or rejected")
+    status_reason: str | None = Field(description="Error code when rejected")
+    source_format: str = Field(description="Format of the upload by magic bytes: jpeg, png, webp")
+    sha256: str = Field(description="SHA-256 of the uploaded bytes (repeat uploads are deduped)")
+    width: int | None = Field(description="Set when ready")
+    height: int | None = Field(description="Set when ready")
+    size_bytes: int | None = Field(description="Size of the stored PNG (metadata stripped)")
+    content_sha256: str | None = Field(description="SHA-256 of the stored PNG, for verification")
+    captured_at: datetime | None = Field(description="EXIF capture time (camera-local, no zone)")
     created_at: datetime
 
 

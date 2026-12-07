@@ -17,7 +17,8 @@ from psycopg_pool import ConnectionPool
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.logs import log_event
 
-APP_ROLE = "sightguard_app"
+APP_ROLE = "sightguard_app"  # API servers
+WORKER_ROLE = "sightguard_worker"  # ingest worker
 
 
 @contextmanager

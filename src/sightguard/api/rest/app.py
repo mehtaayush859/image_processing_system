@@ -143,23 +143,39 @@ async def _form_file(request: Request) -> tuple[bytes, str]:
 def _asset_out(record: AssetRecord) -> AssetOut:
     return AssetOut(
         id=record.id,
+        status=record.status,
+        status_reason=record.status_reason,
         source_format=record.source_format,
+        sha256=record.sha256,
         width=record.width,
         height=record.height,
         size_bytes=record.size_bytes,
-        sha256=record.sha256,
-        status=record.status,
+        content_sha256=record.content_sha256,
+        captured_at=record.captured_at,
         created_at=record.created_at,
     )
 
 
 def _asset_routes(v1: APIRouter) -> None:
-    @v1.post("/assets", status_code=201, response_model=AssetOut, tags=["assets"])
-    async def create_asset(request: Request, principal: AssetWriter) -> AssetOut:
-        """Multipart form with one file field, `image`. Stored as a metadata-free PNG."""
+    @v1.post(
+        "/assets",
+        status_code=202,
+        response_model=AssetOut,
+        responses={200: {"model": AssetOut, "description": "Already uploaded: existing asset"}},
+        tags=["assets"],
+    )
+    async def create_asset(
+        request: Request, response: Response, principal: AssetWriter
+    ) -> AssetOut:
+        """Multipart form with one file field, `image`. Processed in the background: poll
+        `GET /v1/assets/{id}` until `status` is `ready` (or `rejected`). Uploading the same bytes
+        again returns the existing asset with 200."""
         data, _ = await _form_file(request)
-        record = await run_in_threadpool(_assets(request).create, _caller(request, principal), data)
-        return _asset_out(record)
+        upload = await run_in_threadpool(_assets(request).create, _caller(request, principal), data)
+        if not upload.created:
+            response.status_code = 200
+        response.headers["Location"] = f"/v1/assets/{upload.record.id}"
+        return _asset_out(upload.record)
 
     @v1.get("/assets", response_model=AssetPageOut, tags=["assets"])
     def list_assets(
@@ -183,7 +199,7 @@ def _asset_routes(v1: APIRouter) -> None:
         tags=["assets"],
     )
     def get_asset_content(request: Request, principal: AssetReader, asset_id: str) -> Response:
-        """The stored PNG, as a download."""
+        """The stored PNG, as a download. 409 `not_ready` until the asset is ready."""
         data = _assets(request).content(_caller(request, principal), asset_id)
         headers = {
             **CONTENT_HEADERS,

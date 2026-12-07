@@ -10,8 +10,9 @@ services:
       POSTGRES_USER: sightguard_admin
       POSTGRES_PASSWORD: ${SIGHTGUARD_DB_ADMIN_PASSWORD:?set SIGHTGUARD_DB_ADMIN_PASSWORD (see .env.example)}
       POSTGRES_DB: sightguard
-      # Read once by deploy/postgres/initdb to create the least-privilege login role.
+      # Read once by deploy/postgres/initdb to create the least-privilege login roles.
       SIGHTGUARD_DB_APP_PASSWORD: ${SIGHTGUARD_DB_APP_PASSWORD:?set SIGHTGUARD_DB_APP_PASSWORD (see .env.example)}
+      SIGHTGUARD_DB_WORKER_PASSWORD: ${SIGHTGUARD_DB_WORKER_PASSWORD:?set SIGHTGUARD_DB_WORKER_PASSWORD (see .env.example)}
     ports:
       - "127.0.0.1:${SIGHTGUARD_DB_PORT:-5432}:5432"  # loopback only
     volumes:

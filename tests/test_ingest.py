@@ -1,0 +1,341 @@
+"""The ingest worker and queue on real Postgres (M3, ADR-0012).
+
+Covers at-least-once delivery without double processing, lease reclaim after a crash, fencing of a
+stale claim, backoff and the retry cap, the reaper, deletes racing the worker, graceful stop and
+the worker role's least privilege.
+"""
+
+from __future__ import annotations
+
+import secrets
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg import errors
+from pydantic import SecretStr, ValidationError
+
+from sightguard.config import IngestSettings, WorkerSettings
+from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.ids import new_ulid
+from sightguard.imaging import Limits, Normalized, normalize
+from sightguard.ingest import PROCESSING_FAILED, IngestWorker, Normalizer
+from sightguard.sandbox import Sandbox
+from sightguard.storage.blobs import AssetBlobs
+from sightguard.storage.db import Database
+from sightguard.storage.repositories import (
+    AssetRecord,
+    AssetRepository,
+    Job,
+    JobRepository,
+    NewAsset,
+    OwnerRepository,
+)
+from tests.conftest import PgUrls
+from tests.images import unique_png
+
+LIMITS = Limits(wall_seconds=10.0)
+FAST = IngestSettings(poll_seconds=0.05, retry_base_seconds=0.0)
+
+
+def unavailable(data: bytes, limits: Limits) -> Normalized:
+    """A normaliser that always hits a transient error (module level: must pickle)."""
+    raise SightGuardError(ErrorCode.UNAVAILABLE, "storage down")
+
+
+@pytest.fixture
+def admin(pg: PgUrls) -> Iterator[psycopg.Connection]:
+    with psycopg.connect(pg.admin, autocommit=True) as conn:
+        yield conn
+
+
+@pytest.fixture
+def app_db(pg: PgUrls) -> Iterator[Database]:
+    db = Database(pg.app, pool_size=2)
+    db.open()
+    yield db
+    db.close()
+
+
+@pytest.fixture
+def worker_db(pg: PgUrls) -> Iterator[Database]:
+    db = Database(pg.worker, pool_size=4)
+    db.open()
+    yield db
+    db.close()
+
+
+@pytest.fixture
+def blobs(tmp_path: Path) -> AssetBlobs:
+    return AssetBlobs.local(tmp_path)
+
+
+@pytest.fixture
+def owner(admin: psycopg.Connection) -> str:
+    return OwnerRepository(admin).ensure(f"w-{new_ulid().lower()}")
+
+
+def make_worker(
+    db: Database,
+    blobs: AssetBlobs,
+    settings: IngestSettings = FAST,
+    normalizer: Normalizer = normalize,
+    sandbox: Sandbox | None = None,
+) -> IngestWorker:
+    return IngestWorker(db, blobs, sandbox or Sandbox(LIMITS), settings, normalizer)
+
+
+def submit(app_db: Database, blobs: AssetBlobs, owner: str, data: bytes | None = None) -> str:
+    """What the API does on upload: raw blob, then row + job in one transaction."""
+    asset_id = new_ulid()
+    blobs.incoming.put(asset_id, data or unique_png())
+    with app_db.transaction() as conn:
+        _, created = AssetRepository(conn).create(
+            owner, NewAsset(asset_id, secrets.token_hex(32), "png"), max_assets=1000
+        )
+        assert created
+        JobRepository(conn).enqueue(asset_id)
+    return asset_id
+
+
+def asset(app_db: Database, owner: str, asset_id: str) -> AssetRecord | None:
+    with app_db.transaction() as conn:
+        return AssetRepository(conn).get(owner, asset_id)
+
+
+def job_row(admin: psycopg.Connection, asset_id: str) -> tuple[object, ...] | None:
+    return admin.execute(
+        "SELECT state, attempts, last_error, run_after > now() FROM ingest_jobs "
+        "WHERE asset_id = %s",
+        (asset_id,),
+    ).fetchone()
+
+
+def ingest_audits(admin: psycopg.Connection, asset_id: str) -> list[str]:
+    rows = admin.execute(
+        "SELECT outcome FROM audit_events WHERE action = 'asset.ingest' AND asset_id = %s "
+        "AND transport = 'worker' ORDER BY id",
+        (asset_id,),
+    ).fetchall()
+    return [outcome for (outcome,) in rows]
+
+
+def expire_lease(admin: psycopg.Connection, asset_id: str) -> None:
+    """Simulate a worker that died holding the job: its lease runs out."""
+    admin.execute(
+        "UPDATE ingest_jobs SET locked_until = now() - interval '1 second' WHERE asset_id = %s",
+        (asset_id,),
+    )
+
+
+# --- delivery -------------------------------------------------------------------------------
+
+
+def test_concurrent_workers_process_each_job_once(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    ids = [submit(app_db, blobs, owner) for _ in range(6)]
+    barrier = threading.Barrier(3)
+
+    def drain() -> None:
+        worker = make_worker(worker_db, blobs)
+        barrier.wait()
+        while worker.run_once():
+            pass
+
+    threads = [threading.Thread(target=drain) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for asset_id in ids:
+        record = asset(app_db, owner, asset_id)
+        assert record is not None
+        assert (record.status, record.width, record.height) == ("ready", 40, 20)
+        assert job_row(admin, asset_id) == ("done", 1, None, False)
+        assert ingest_audits(admin, asset_id) == ["ok"]  # processed exactly once
+        assert blobs.stored.get(asset_id)
+        with pytest.raises(SightGuardError):
+            blobs.incoming.get(asset_id)  # raw upload cleaned up
+
+
+def test_crashed_worker_lease_is_reclaimed_and_stale_claim_is_fenced(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    with worker_db.transaction() as conn:
+        crashed = JobRepository(conn).claim(lease_seconds=60, max_attempts=3)
+    assert crashed == Job(asset_id, owner, 1)
+    assert not make_worker(worker_db, blobs).run_once()  # leased: nobody else may take it
+
+    expire_lease(admin, asset_id)
+    assert make_worker(worker_db, blobs).run_once()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "ready"
+    assert job_row(admin, asset_id) == ("done", 2, None, False)
+    # The "crashed" worker wakes up and tries to finish: its claim is stale and changes nothing.
+    with worker_db.transaction() as conn:
+        assert JobRepository(conn).finish(crashed, failed_with="internal") is False
+        assert JobRepository(conn).retry(crashed, "internal", 0) is False
+    assert job_row(admin, asset_id) == ("done", 2, None, False)
+
+
+def test_transient_errors_back_off_then_reject(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    slow = make_worker(
+        worker_db, blobs, IngestSettings(retry_base_seconds=60), normalizer=unavailable
+    )
+    assert slow.run_once()
+    assert job_row(admin, asset_id) == ("queued", 1, "unavailable", True)  # scheduled ahead
+    assert not slow.run_once()  # not due yet
+    admin.execute("UPDATE ingest_jobs SET run_after = now() WHERE asset_id = %s", (asset_id,))
+
+    fast = make_worker(worker_db, blobs, normalizer=unavailable)
+    assert fast.run_once()  # attempt 2: retry
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "received"
+    assert fast.run_once()  # attempt 3 = max_attempts: give up
+    assert job_row(admin, asset_id) == ("failed", 3, "unavailable", False)
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("rejected", PROCESSING_FAILED)
+    assert ingest_audits(admin, asset_id) == [PROCESSING_FAILED]
+    assert not fast.run_once()
+    with pytest.raises(SightGuardError):
+        blobs.incoming.get(asset_id)  # raw upload deleted once the outcome is final
+
+
+def test_permanent_error_rejects_without_retry(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner, b"\x89PNG\r\n\x1a\n" + bytes(32))
+    assert make_worker(worker_db, blobs).run_once()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("rejected", "corrupt_image")
+    assert job_row(admin, asset_id) == ("failed", 1, "corrupt_image", False)
+
+
+def test_reaper_rejects_a_job_that_crashed_on_every_attempt(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    for _ in range(FAST.max_attempts):  # three claims, three "crashes"
+        with worker_db.transaction() as conn:
+            assert JobRepository(conn).claim(lease_seconds=60, max_attempts=3) is not None
+        expire_lease(admin, asset_id)
+    assert not make_worker(worker_db, blobs).run_once()  # reaped, not claimed a 4th time
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("rejected", PROCESSING_FAILED)
+    assert job_row(admin, asset_id) == ("failed", 3, "lease_expired", False)
+    assert ingest_audits(admin, asset_id) == [PROCESSING_FAILED]
+    with pytest.raises(SightGuardError):
+        blobs.incoming.get(asset_id)
+
+
+class DeletingSandbox(Sandbox):
+    """Deletes the asset (as its owner would through the API) while the worker is decoding."""
+
+    def __init__(self, app_db: Database, owner: str) -> None:
+        super().__init__(LIMITS)
+        self.app_db = app_db
+        self.owner = owner
+
+    def call[R](self, fn: Callable[[bytes, Limits], R], data: bytes) -> R:
+        result = super().call(fn, data)
+        with self.app_db.transaction() as conn:
+            record = AssetRepository(conn).page(self.owner, 1, None)[0]
+            assert AssetRepository(conn).delete(self.owner, record.id)
+        return result
+
+
+def test_delete_during_processing_leaves_nothing_behind(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    worker = make_worker(worker_db, blobs, sandbox=DeletingSandbox(app_db, owner))
+    assert worker.run_once()
+    assert asset(app_db, owner, asset_id) is None
+    assert job_row(admin, asset_id) is None
+    assert ingest_audits(admin, asset_id) == []
+    for store in (blobs.stored, blobs.incoming):
+        with pytest.raises(SightGuardError):
+            store.get(asset_id)  # the PNG written mid-flight was removed by the worker
+
+
+# --- lifecycle ------------------------------------------------------------------------------
+
+
+def test_run_stops_gracefully(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    stop = threading.Event()
+    thread = threading.Thread(target=make_worker(worker_db, blobs).run, args=(stop,))
+    thread.start()
+    for _ in range(200):
+        record = asset(app_db, owner, asset_id)
+        if record is not None and record.status == "ready":
+            break
+        threading.Event().wait(0.05)
+    stop.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "ready"
+
+
+def test_run_survives_a_database_outage(pg: PgUrls, blobs: AssetBlobs) -> None:
+    db = Database(pg.worker, pool_size=1)
+    db.open()
+    db.close()  # every transaction now raises SightGuardError(UNAVAILABLE)
+    stop = threading.Event()
+    thread = threading.Thread(target=make_worker(db, blobs).run, args=(stop,))
+    thread.start()
+    threading.Event().wait(0.2)
+    assert thread.is_alive()  # logged and retried, not crashed
+    stop.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+
+
+def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="lease_seconds"):
+        WorkerSettings(
+            database_url=SecretStr("postgresql://x"),
+            blob_dir=tmp_path,
+            limits=Limits(wall_seconds=30.0, queue_seconds=5.0),
+            ingest=IngestSettings(lease_seconds=30),
+        )
+
+
+# --- least privilege ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE assets SET owner_id = owner_id",
+        "UPDATE assets SET sha256 = sha256",
+        "INSERT INTO assets (id, owner_id, sha256, source_format) VALUES "
+        "('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV', repeat('a', 64), 'png')",
+        "DELETE FROM assets",
+        "SELECT * FROM api_keys",
+        "SELECT * FROM audit_events",
+        "INSERT INTO ingest_jobs (asset_id) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV')",
+        "DELETE FROM ingest_jobs",
+        "INSERT INTO owners (id, name) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'evil')",
+        "CREATE TABLE sneaky (id int)",
+    ],
+)
+def test_worker_role_is_least_privilege(worker_db: Database, statement: str) -> None:
+    with pytest.raises(errors.InsufficientPrivilege), worker_db.transaction() as conn:
+        conn.execute(statement.encode())

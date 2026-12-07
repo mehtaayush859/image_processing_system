@@ -1,11 +1,13 @@
 """Assets over REST in storage mode, against real Postgres.
 
-Covers AB7 (two tenants), deny-by-default routes, scopes, metadata stripping, pagination,
-quota, the audit trail, immediate revocation and database outages.
+Covers AB7 (two tenants), deny-by-default routes, scopes, the async ingest flow (202, poll,
+409 until ready), idempotent replays, metadata stripping, pagination, quota, the audit trail,
+immediate revocation and database outages. The worker runs in-process via ``drain``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,14 +23,18 @@ from pydantic import SecretStr
 
 from sightguard.api.rest.app import PUBLIC_PATHS, create_app
 from sightguard.auth import Scope, generate_key
-from sightguard.config import Settings
+from sightguard.config import IngestSettings, Settings
 from sightguard.ids import new_ulid
+from sightguard.ingest import IngestWorker
+from sightguard.sandbox import Sandbox
 from sightguard.service import ImageService
+from sightguard.storage.blobs import AssetBlobs
+from sightguard.storage.db import Database
 from sightguard.storage.migrate import MigrationError
 from sightguard.storage.repositories import KeyRepository, OwnerRepository
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS, operations
 from tests.conftest import PgUrls
-from tests.images import decode, disallowed_formats, encode, marker_png
+from tests.images import decode, disallowed_formats, encode, marker_png, unique_png
 
 MAX_ASSETS = 5
 
@@ -87,6 +93,19 @@ def client(storage_settings: Settings) -> Iterator[TestClient]:
         yield c
 
 
+@pytest.fixture(scope="module")
+def worker(pg: PgUrls, blob_dir: Path) -> Iterator[IngestWorker]:
+    db = Database(pg.worker, pool_size=2)
+    db.open()
+    yield IngestWorker(db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings())
+    db.close()
+
+
+def drain(worker: IngestWorker) -> None:
+    while worker.run_once():
+        pass
+
+
 @pytest.fixture
 def alice(pg: PgUrls) -> Tenant:
     return make_tenant(pg)
@@ -97,14 +116,17 @@ def bob(pg: PgUrls) -> Tenant:
     return make_tenant(pg)
 
 
-def upload(client: TestClient, key: str, data: bytes | None = None) -> dict[str, object]:
+def upload(
+    client: TestClient, key: str, data: bytes | None = None, status: int = 202
+) -> dict[str, object]:
     resp = client.post(
         "/v1/assets",
-        files={"image": ("x.png", data or marker_png(), "application/octet-stream")},
+        files={"image": ("x.png", data or unique_png(), "application/octet-stream")},
         headers=bearer(key),
     )
-    assert resp.status_code == 201, resp.text
+    assert resp.status_code == status, resp.text
     body: dict[str, object] = resp.json()
+    assert resp.headers["location"] == f"/v1/assets/{body['id']}"
     return body
 
 
@@ -126,6 +148,7 @@ def jpeg_with_gps() -> bytes:
     exif = Image.Exif()
     exif[0x010F] = "SpyCam"  # Make
     exif[0x8825] = {2: (48.0, 51.0, 30.0)}  # GPSInfo: latitude
+    exif.get_ifd(0x8769)[0x9003] = "2026:05:04 10:11:12"  # DateTimeOriginal (allowlisted)
     return encode(img, "JPEG", exif=exif.tobytes())
 
 
@@ -148,16 +171,26 @@ def test_every_route_requires_auth_in_storage_mode(client: TestClient) -> None:
 
 
 def test_round_trip_stores_only_normalised_png(
-    client: TestClient, alice: Tenant, blob_dir: Path
+    client: TestClient, worker: IngestWorker, alice: Tenant, blob_dir: Path
 ) -> None:
     original = jpeg_with_gps()
     created = upload(client, alice.rw, original)
     asset_id = str(created["id"])
-    assert created["source_format"] == "jpeg"
-    assert (created["width"], created["height"]) == (30, 20)
     assert created["status"] == "received"
-
+    assert created["source_format"] == "jpeg"
+    assert created["width"] is None  # not decoded yet: the API never parses the image
     assert client.get(f"/v1/assets/{asset_id}", headers=bearer(alice.ro)).json() == created
+    early = client.get(f"/v1/assets/{asset_id}/content", headers=bearer(alice.ro))
+    assert early.status_code == 409
+    assert early.json()["error"]["code"] == "not_ready"
+    assert (blob_dir / "incoming" / asset_id[-2:] / asset_id).exists()
+
+    drain(worker)
+    ready = client.get(f"/v1/assets/{asset_id}", headers=bearer(alice.ro)).json()
+    assert ready["status"] == "ready"
+    assert ready["status_reason"] is None
+    assert (ready["width"], ready["height"]) == (30, 20)
+    assert ready["captured_at"] == "2026-05-04T10:11:12"  # allowlisted; GPS is not stored
     page = client.get("/v1/assets", headers=bearer(alice.ro)).json()
     assert [a["id"] for a in page["items"]] == [asset_id]
 
@@ -168,16 +201,57 @@ def test_round_trip_stores_only_normalised_png(
     assert resp.headers["content-disposition"] == f'attachment; filename="{asset_id}.png"'
     stored = decode(resp.content)
     assert stored.format == "PNG"
-    assert not stored.getexif()  # Make and GPS are gone (SR-07)
+    assert not stored.getexif()  # Make, GPS and the capture time are gone from the bytes (SR-07)
     assert b"SpyCam" not in resp.content
-    assert resp.content != original
-    assert asset_id in blob_files(blob_dir)
+    assert hashlib.sha256(resp.content).hexdigest() == ready["content_sha256"]
+    assert ready["size_bytes"] == len(resp.content)
+    assert not (
+        blob_dir / "incoming" / asset_id[-2:] / asset_id
+    ).exists()  # raw upload removed once processed
 
     assert client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw)).status_code == 204
     for path in (f"/v1/assets/{asset_id}", f"/v1/assets/{asset_id}/content"):
         assert client.get(path, headers=bearer(alice.ro)).status_code == 404
     assert client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw)).status_code == 404
     assert asset_id not in blob_files(blob_dir)  # the bytes went with the row
+
+
+def test_repeat_upload_returns_the_existing_asset(
+    client: TestClient, alice: Tenant, bob: Tenant, blob_dir: Path
+) -> None:
+    """Idempotency: a client retrying after a timeout gets 200 and the same asset, not a copy."""
+    data = unique_png()
+    first = upload(client, alice.rw, data)
+    files_after_first = blob_files(blob_dir)
+    again = upload(client, alice.rw, data, status=200)
+    assert again == first
+    assert blob_files(blob_dir) == files_after_first  # the replay's bytes were not kept
+    # Another tenant uploading the same bytes gets their own asset (no cross-tenant oracle).
+    assert upload(client, bob.rw, data)["id"] != first["id"]
+
+
+def test_delete_while_received_cleans_up(
+    client: TestClient, worker: IngestWorker, alice: Tenant, blob_dir: Path
+) -> None:
+    asset_id = str(upload(client, alice.rw)["id"])
+    assert client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw)).status_code == 204
+    assert asset_id not in blob_files(blob_dir)
+    drain(worker)  # its job went with the row (ON DELETE CASCADE): nothing to process
+    assert asset_id not in blob_files(blob_dir)
+
+
+def test_undecodable_upload_is_rejected_by_the_worker(
+    client: TestClient, worker: IngestWorker, alice: Tenant, blob_dir: Path
+) -> None:
+    """Magic bytes pass the API check; the decoder in the sandbox finds the rest is garbage."""
+    data = b"\x89PNG\r\n\x1a\n" + bytes(64) + new_ulid().encode()
+    asset_id = str(upload(client, alice.rw, data)["id"])
+    drain(worker)
+    body = client.get(f"/v1/assets/{asset_id}", headers=bearer(alice.ro)).json()
+    assert (body["status"], body["status_reason"]) == ("rejected", "corrupt_image")
+    resp = client.get(f"/v1/assets/{asset_id}/content", headers=bearer(alice.ro))
+    assert resp.json()["error"]["code"] == "not_ready"
+    assert asset_id not in blob_files(blob_dir)
 
 
 # --- AB7: tenant isolation ------------------------------------------------------------------
@@ -281,7 +355,7 @@ def test_quota_leaves_no_orphaned_blobs(client: TestClient, alice: Tenant, blob_
     before = blob_files(blob_dir)
     resp = client.post(
         "/v1/assets",
-        files={"image": ("x.png", marker_png(), "image/png")},
+        files={"image": ("x.png", unique_png(), "image/png")},
         headers=bearer(alice.rw),
     )
     assert resp.status_code == 409
@@ -292,14 +366,21 @@ def test_quota_leaves_no_orphaned_blobs(client: TestClient, alice: Tenant, blob_
 # --- audit trail and revocation -------------------------------------------------------------
 
 
-def test_audit_trail(client: TestClient, pg: PgUrls, alice: Tenant, bob: Tenant) -> None:
-    asset_id = str(upload(client, alice.rw)["id"])
+def test_audit_trail(
+    client: TestClient, worker: IngestWorker, pg: PgUrls, alice: Tenant, bob: Tenant
+) -> None:
+    data = unique_png()
+    asset_id = str(upload(client, alice.rw, data)["id"])
+    upload(client, alice.rw, data, status=200)  # replay
+    drain(worker)
     client.get(f"/v1/assets/{asset_id}", headers=bearer(bob.rw))  # cross-tenant probe
     client.post("/v1/assets", headers=bearer(alice.ro))  # wrong scope
     client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw))
 
     assert audit_rows(pg, alice.owner_id) == [
         ("asset.create", "ok", alice.rw_key_id),
+        ("asset.create", "duplicate", alice.rw_key_id),
+        ("asset.ingest", "ok", None),  # the worker acts for the owner, without a key
         ("auth.denied", "permission_denied", alice.ro_key_id),
         ("asset.delete", "ok", alice.rw_key_id),
     ]
@@ -354,9 +435,10 @@ def test_server_refuses_an_unmigrated_database(pg: PgUrls, blob_dir: Path) -> No
             conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
-def test_storage_mode_png_decodes(client: TestClient, alice: Tenant) -> None:
+def test_storage_mode_png_decodes(client: TestClient, worker: IngestWorker, alice: Tenant) -> None:
     """The stored image keeps the pixels: the marker pixel survives normalisation."""
     asset_id = str(upload(client, alice.rw)["id"])
+    drain(worker)
     content = client.get(f"/v1/assets/{asset_id}/content", headers=bearer(alice.ro)).content
     img = Image.open(io.BytesIO(content))
     assert img.getpixel((0, 0)) == (255, 255, 255)

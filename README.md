@@ -29,7 +29,7 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M0 | Packaging, strict tooling, CI, hardened container, characterization tests | Complete |
 | M1 | Hardened core service: gRPC and REST, sandbox, API keys, limits, CLI | Complete |
 | M2 | Postgres and pgvector storage, audit log, key revocation, rate limiting | Complete |
-| M3 | Asynchronous ingestion pipeline | Next |
+| M3 | Asynchronous ingestion: Postgres job queue, worker, idempotent uploads, metadata allowlist | Complete |
 | M4 to M12 | Injection scanner, embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
@@ -53,6 +53,9 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   bytes are never returned.
 - **Storage mode (optional, Postgres):** per-owner image storage with strict tenant isolation, API keys in the
   database with immediate revocation, an append-only audit log, per-owner quotas.
+- **Asynchronous ingestion:** uploads return `202` at once; a separate worker decodes them in the sandbox, keeps
+  only an allowlist of metadata (size, capture time; never GPS), and marks each asset `ready` or `rejected`.
+  Re-uploading the same bytes returns the existing asset. Crashed or failing jobs are retried, then rejected.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations and `sightguard keys create|revoke` and `sightguard db migrate`
   for administration.
@@ -161,7 +164,7 @@ With a database the server stores images per owner, keeps keys in Postgres (revo
 Keys then come only from the database; environment keys are refused.
 
 ```bash
-cp .env.example .env               # set SIGHTGUARD_DB_ADMIN_PASSWORD and SIGHTGUARD_DB_APP_PASSWORD
+cp .env.example .env               # set the three SIGHTGUARD_DB_*_PASSWORD values
 make db-up                         # Postgres 17 + pgvector on 127.0.0.1:5432
 export SIGHTGUARD_ADMIN_DATABASE_URL="postgresql://sightguard_admin:<admin pw>@127.0.0.1:5432/sightguard"
 export SIGHTGUARD_DATABASE_URL="postgresql://sightguard_app:<app pw>@127.0.0.1:5432/sightguard"
@@ -169,10 +172,21 @@ export SIGHTGUARD_BLOB_DIR=./data/blobs
 uv run sightguard db migrate
 uv run sightguard keys create --db --owner alice --scope assets:read --scope assets:write
 uv run sightguard keys revoke <key_id>    # takes effect on the next request
+
+# In a second terminal: the ingest worker, as the worker role, with the same blob directory.
+SIGHTGUARD_DATABASE_URL="postgresql://sightguard_worker:<worker pw>@127.0.0.1:5432/sightguard" \
+  SIGHTGUARD_BLOB_DIR=./data/blobs uv run sightguard-worker
 ```
 
+Upload flow: `POST /v1/assets` returns `202` with `status: received` and a `Location` header. Poll
+`GET /v1/assets/{id}` until `status` is `ready` (or `rejected`, with `status_reason`); only then does
+`/content` return the PNG (before that: `409 not_ready`). Run more worker processes to scale; each job is processed
+once (`FOR UPDATE SKIP LOCKED`), and a job whose worker dies is retried after its lease (`SIGHTGUARD_INGEST__*`).
+
 Migrations and key administration use the admin URL. The servers connect as `sightguard_app`, which can read keys
-and only insert audit rows; a trigger also blocks changes to the audit log for every role.
+and only insert audit rows; a trigger also blocks changes to the audit log for every role. The worker connects as
+`sightguard_worker`, which can update only an asset's status and derived fields (never its owner or hash) and
+cannot read keys or the audit log.
 
 ## Usage
 
@@ -290,10 +304,10 @@ Asset routes exist only in storage mode. Another owner's asset is indistinguisha
 
 | Route | Scope | Result |
 |---|---|---|
-| `POST /v1/assets` (multipart `image`) | `assets:write` | 201, asset metadata; stores a metadata-free PNG |
+| `POST /v1/assets` (multipart `image`) | `assets:write` | 202 `received` (processed by the worker); 200 with the existing asset if these bytes were already uploaded |
 | `GET /v1/assets?limit=&cursor=` | `assets:read` | Newest first; `next_cursor` for the next page |
 | `GET /v1/assets/{id}` | `assets:read` | Asset metadata |
-| `GET /v1/assets/{id}/content` | `assets:read` | The PNG, as an attachment with `nosniff` |
+| `GET /v1/assets/{id}/content` | `assets:read` | The metadata-free PNG, as an attachment with `nosniff`; 409 until `ready` |
 | `DELETE /v1/assets/{id}` | `assets:write` | 204 |
 
 ### gRPC
@@ -325,6 +339,7 @@ and a `sightguard-error-code` trailing-metadata entry that contains the same cod
 | `resource_exhausted` | 422 | `RESOURCE_EXHAUSTED` | Processing exceeded its CPU, memory or time budget |
 | `not_found` | 404 | `NOT_FOUND` | No such asset for this owner |
 | `quota_exceeded` | 409 | `RESOURCE_EXHAUSTED` | Owner reached `max_assets_per_owner` |
+| `not_ready` | 409 | `FAILED_PRECONDITION` | Asset still processing, or rejected |
 | `rate_limited` | 429 | `RESOURCE_EXHAUSTED` | Rate limit hit; `Retry-After` header / `retry-after` trailer |
 | `busy` | 503 | `UNAVAILABLE` | All sandbox slots in use; retry later |
 | `unavailable` | 503 | `UNAVAILABLE` | Database or blob storage unreachable |
@@ -340,7 +355,8 @@ src/sightguard/
   auth.py                     API keys, scopes, constant-time verification
   config.py                   environment-based settings and bind/TLS validation
   service.py                  transport-independent application service (auth, rate limits)
-  assets.py                   owner-scoped asset operations with audit events
+  assets.py                   owner-scoped asset operations with audit events (upload = enqueue)
+  ingest.py                   ingest worker: claim, normalise in the sandbox, mark ready/rejected
   storage/                    Postgres pool, migrations (SQL), repositories, local blob store
   ratelimit.py                token-bucket rate limiter
   ids.py                      ULID generation and validation
@@ -399,7 +415,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M3 | Asynchronous ingestion pipeline |
 | M4 | Prompt-injection scanner: OCR at the resolutions multimodal models actually see, plus a local classifier |
 | M5 | Image and text embeddings (CLIP, ONNX) with hybrid search |
 | M6 | Retrieval-augmented chat over the image library |

@@ -5,6 +5,7 @@ from sightguard.imaging.model import (
     Flip,
     Grayscale,
     Limits,
+    Normalized,
     Op,
     Resize,
     Rotate,
@@ -12,19 +13,21 @@ from sightguard.imaging.model import (
     TransformResult,
     TransformSpec,
 )
-from sightguard.imaging.pipeline import simulate, sniff_format, transform
+from sightguard.imaging.pipeline import normalize, simulate, sniff_format, transform
 
 __all__ = [
     "Axis",
     "Flip",
     "Grayscale",
     "Limits",
+    "Normalized",
     "Op",
     "Resize",
     "Rotate",
     "Thumbnail",
     "TransformResult",
     "TransformSpec",
+    "normalize",
     "simulate",
     "sniff_format",
     "transform",
