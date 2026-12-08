@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from sightguard.auth import KeyStore, Scope, generate_key
-from sightguard.config import Settings, is_loopback
+from sightguard.config import WORKER_MEMORY_BYTES, Settings, WorkerSettings, is_loopback
 
 PEPPER = "e" * 40
 
@@ -103,3 +104,25 @@ def test_rate_limits_from_env(env: pytest.MonkeyPatch) -> None:
     env.setenv("SIGHTGUARD_RATE_LIMITS__IP_PER_MINUTE", "0")
     with pytest.raises(ValueError, match="greater than 0"):
         Settings()  # type: ignore[call-arg]
+
+
+def test_worker_keeps_its_memory_default_when_other_limits_are_set(
+    env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://x")
+    env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
+    env.setenv("SIGHTGUARD_LIMITS__WALL_SECONDS", "40")
+    env.setenv("SIGHTGUARD_SCAN__VIEW_SIZES", "[224]")
+    settings = WorkerSettings()  # type: ignore[call-arg]
+    assert (settings.limits.wall_seconds, settings.limits.memory_bytes) == (40, WORKER_MEMORY_BYTES)
+    assert settings.scan.view_sizes == (224,)
+
+
+def test_worker_refuses_a_classifier_without_its_model_dir(
+    env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://x")
+    env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
+    env.setenv("SIGHTGUARD_SCAN__CLASSIFIER", "deberta")
+    with pytest.raises(ValidationError, match="model_dir"):
+        WorkerSettings()  # type: ignore[call-arg]

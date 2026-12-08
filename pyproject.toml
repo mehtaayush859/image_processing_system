@@ -16,7 +16,14 @@ dependencies = [
     "pydantic-settings>=2.16.4",  # env-only configuration
     "psycopg[binary]>=3.3.9",     # Postgres driver (typed, server-side params); binary wheels for cp314
     "psycopg-pool>=3.3.3",        # thread-safe connection pool shared by REST and gRPC
+    "rapidocr>=3.10.1",           # injection scanner OCR (M4); bundles its ONNX models, no torch
+    "onnxruntime>=1.32.0",        # CPU inference for OCR (and the optional classifier); cp314 wheels
+    "numpy>=2.5.5",               # pixel arrays handed to the OCR engine
 ]
+
+[project.optional-dependencies]
+# Opt-in injection classifier (SIGHTGUARD_SCAN__CLASSIFIER=deberta); model via scripts/fetch_models.py.
+classifier = ["tokenizers>=0.23.3"]
 
 [project.scripts]
 sightguard = "sightguard.cli:main"
@@ -68,6 +75,11 @@ strict = true
 python_version = "3.14"
 files = ["src", "tests"]
 exclude = ['_pb2(_grpc)?\.pyi?$']
+
+
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]  # ships no type information; used only in classifier.py
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

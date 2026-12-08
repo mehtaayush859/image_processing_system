@@ -13,6 +13,7 @@ its own process, so ``SIGHTGUARD_DATABASE_URL`` there is the worker role's URL.
 from __future__ import annotations
 
 import ipaddress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
@@ -31,6 +32,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, Scope
 from sightguard.imaging import Limits
 from sightguard.ratelimit import RateLimits
+from sightguard.scan.settings import ScanSettings
 
 
 def _host_of(bind: str) -> str:
@@ -57,6 +59,20 @@ class IngestSettings(BaseModel):
     retry_base_seconds: NonNegativeFloat = 5.0  # backoff: base * 2^(attempt - 1)
 
 
+# The worker's sandbox loads OCR (and optionally classifier) runtimes, whose libraries and thread
+# stacks reserve far more address space than they use. Measured in the Linux image (2026-12-07):
+# rules-only VmPeak ~1.6 GB / RSS ~0.35 GB; with the classifier VmPeak ~2.7 GB / RSS ~1.35 GB.
+# RLIMIT_AS caps address space, so the worker needs a larger cap than the transform API.
+WORKER_MEMORY_BYTES = 4 * 1024**3
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerLimits(Limits):
+    """``Limits`` with the worker's memory default, kept when only other fields are overridden."""
+
+    memory_bytes: int = WORKER_MEMORY_BYTES
+
+
 class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SIGHTGUARD_", env_nested_delimiter="__", extra="ignore", frozen=True
@@ -65,8 +81,9 @@ class WorkerSettings(BaseSettings):
     database_url: SecretStr  # the sightguard_worker role
     blob_dir: Path
     db_pool_size: PositiveInt = 2
-    limits: Limits = Field(default_factory=Limits)
+    limits: WorkerLimits = Field(default_factory=WorkerLimits)
     ingest: IngestSettings = Field(default_factory=IngestSettings)
+    scan: ScanSettings = Field(default_factory=ScanSettings)
 
     @model_validator(mode="after")
     def _lease_outlives_a_job(self) -> Self:
