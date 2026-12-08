@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
+from PIL import Image
+
 
 class Axis(StrEnum):
     HORIZONTAL = "horizontal"
@@ -70,6 +72,19 @@ class Normalized:
     width: int
     height: int
     captured_at: datetime | None  # EXIF DateTimeOriginal (camera-local time, no zone)
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedUpload:
+    """An upload decoded inside the sandbox, before it is re-encoded for storage.
+
+    ``metadata_text`` holds the text-bearing metadata (capped) so the injection scanner can read
+    it (F3.3); it is never stored or returned to callers.
+    """
+
+    image: Image.Image  # first frame, EXIF orientation applied, PNG-compatible mode
+    captured_at: datetime | None
+    metadata_text: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
