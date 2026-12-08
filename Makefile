@@ -20,7 +20,7 @@ test: proto
 	$(UV) run --frozen pytest --cov --cov-report=term-missing --cov-fail-under=85
 
 audit:
-	$(UV) export --frozen --no-hashes --no-emit-project --format requirements-txt > .audit-requirements.txt
+	$(UV) export --frozen --all-extras --no-hashes --no-emit-project --format requirements-txt > .audit-requirements.txt
 	$(UV) run --frozen pip-audit --strict -r .audit-requirements.txt
 	rm -f .audit-requirements.txt
 
