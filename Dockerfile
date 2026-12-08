@@ -8,10 +8,13 @@ COPY pyproject.toml uv.lock README.md ./
 COPY proto ./proto
 COPY scripts ./scripts
 COPY src ./src
+# Optional extras, e.g. --build-arg EXTRAS=classifier for the deberta classifier (its model files
+# are not baked in: fetch them with scripts/fetch_models.py and mount SIGHTGUARD_SCAN__MODEL_DIR).
+ARG EXTRAS=""
 # Generate stubs with the dev toolchain, then install only runtime deps + the project.
 RUN uv sync --frozen --only-group dev --no-install-project \
  && uv run --frozen --no-sync python scripts/gen_proto.py \
- && uv sync --frozen --no-dev --no-editable
+ && uv sync --frozen --no-dev --no-editable ${EXTRAS:+--extra "$EXTRAS"}
 
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS runtime
 # Patch OS packages with fixed CVEs, and remove pip (not needed at runtime; its vendored

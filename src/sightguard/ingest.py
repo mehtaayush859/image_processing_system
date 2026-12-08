@@ -1,17 +1,19 @@
-"""The ingest worker: turns ``received`` uploads into ``ready`` (or ``rejected``) assets (M3).
+"""The ingest worker: turns ``received`` uploads into ``ready``, ``quarantined`` or ``rejected``
+assets (M3, M4).
 
 One job at a time per process; run more processes for parallelism (claims use SKIP LOCKED).
 Delivery is at least once, so every step is idempotent (see docs/concepts/m3-idempotency.md):
 
 1. reap jobs whose worker died on their last allowed attempt -> ``rejected: processing_failed``,
 2. claim the next job (lease + attempt counted),
-3. normalise the raw upload in the sandbox (decode, orient, strip metadata, re-encode PNG),
+3. in the sandbox: decode, scan for prompt injection (OCR views + metadata), normalise to PNG,
 4. store the PNG under the asset ID (atomic rename: rewriting it on a retry is harmless),
-5. in one transaction: fenced job update + asset status + audit event,
+5. in one transaction: fenced job update + scan report + ``ready``/``quarantined`` + audit event,
 6. delete the raw upload.
 
 Failures: permanent errors (the file itself is bad) reject at once; transient ones (busy, storage
-down, time limit, crash) are retried with exponential backoff until ``max_attempts``.
+down, time limit, crash) are retried with exponential backoff until ``max_attempts``. A scanner
+that fails is a failure like any other: nothing becomes ``ready`` unscanned (fail closed, SR-32).
 """
 
 from __future__ import annotations
@@ -22,13 +24,17 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from types import FrameType
 
 from sightguard.config import IngestSettings, WorkerSettings
 from sightguard.errors import ErrorCode, SightGuardError
-from sightguard.imaging import Limits, Normalized, normalize
+from sightguard.imaging import Limits
 from sightguard.logs import configure_logging, log_event
-from sightguard.sandbox import Sandbox
+from sightguard.sandbox import Sandbox, preload_modules
+from sightguard.scan.model import Verdict
+from sightguard.scan.models import ModelIntegrityError
+from sightguard.scan.prepare import PRELOAD, Prepared, prepare, verify_models
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import check_current
@@ -39,9 +45,10 @@ from sightguard.storage.repositories import (
     Job,
     JobRepository,
     ReadyAsset,
+    ScanReportRepository,
 )
 
-type Normalizer = Callable[[bytes, Limits], Normalized]
+type Preparer = Callable[[bytes, Limits], Prepared]
 
 # The upload itself is bad: retrying cannot help.
 PERMANENT = frozenset(
@@ -53,6 +60,7 @@ PERMANENT = frozenset(
     }
 )
 PROCESSING_FAILED = "processing_failed"  # status_reason once retries are used up
+INJECTION_SUSPECTED = "injection_suspected"  # status_reason of a quarantined asset
 
 
 def _event(job: Job, outcome: str) -> AuditEvent:
@@ -72,13 +80,13 @@ class IngestWorker:
         blobs: AssetBlobs,
         sandbox: Sandbox,
         settings: IngestSettings,
-        normalizer: Normalizer = normalize,
+        preparer: Preparer,
     ) -> None:
         self.db = db
         self.blobs = blobs
         self.sandbox = sandbox
         self.settings = settings
-        self.normalizer = normalizer  # must be picklable: it runs in the sandbox child
+        self.preparer = preparer  # must be picklable: it runs in the sandbox child
 
     def run(self, stop: threading.Event) -> None:
         """Process jobs until ``stop`` is set; the job in hand is always finished first."""
@@ -101,22 +109,25 @@ class IngestWorker:
         if job is None:
             return False
         started = time.perf_counter()
-        outcome = self._process(job)
-        log_event(
+        outcome, risk = self._process(job)
+        log_event(  # never the scanned text: it is attacker-controlled (SR-31)
             "ingest",
             asset_id=job.asset_id,
             attempt=job.attempts,
             outcome=outcome,
+            risk_score=risk,
             duration_ms=round((time.perf_counter() - started) * 1000, 1),
         )
         return True
 
-    def _process(self, job: Job) -> str:
+    def _process(self, job: Job) -> tuple[str, float | None]:
+        """Returns the outcome and, once the image was scanned, its risk score."""
         try:
-            result = self.sandbox.call(self.normalizer, self.blobs.incoming.get(job.asset_id))
+            prepared = self.sandbox.call(self.preparer, self.blobs.incoming.get(job.asset_id))
+            result, report = prepared.normalized, prepared.report
             self.blobs.stored.put(job.asset_id, result.image)
         except SightGuardError as err:
-            return self._failed(job, err.code)
+            return self._failed(job, err.code), None
         ready = ReadyAsset(
             width=result.width,
             height=result.height,
@@ -124,15 +135,22 @@ class IngestWorker:
             content_sha256=hashlib.sha256(result.image).hexdigest(),
             captured_at=result.captured_at,
         )
+        quarantined = report.verdict is Verdict.QUARANTINED
+        outcome = "quarantined" if quarantined else "ok"
         with self.db.transaction() as conn:
             owned = JobRepository(conn).finish(job)
             if owned:
-                AssetRepository(conn).mark_ready(job.owner_id, job.asset_id, ready)
-                AuditRepository(conn).insert(_event(job, "ok"))
+                ScanReportRepository(conn).insert(job.owner_id, job.asset_id, report)
+                assets = AssetRepository(conn)
+                if quarantined:  # stored for review, never served (SR-22)
+                    assets.mark_quarantined(job.owner_id, job.asset_id, ready, INJECTION_SUSPECTED)
+                else:
+                    assets.mark_ready(job.owner_id, job.asset_id, ready)
+                AuditRepository(conn).insert(_event(job, outcome))
         if not owned:
-            return self._lost(job)
+            return self._lost(job), report.risk_score
         self.blobs.incoming.delete(job.asset_id)
-        return "ok"
+        return outcome, report.risk_score
 
     def _failed(self, job: Job, code: ErrorCode) -> str:
         """Reject on a permanent error or the last attempt; otherwise schedule a retry."""
@@ -190,9 +208,18 @@ def main() -> None:
     try:
         with db.transaction() as conn:
             check_current(conn)
+        verify_models(settings.scan)  # refuse to start on a tampered or missing model (SR-51)
+        preload_modules(*PRELOAD)
         worker = IngestWorker(
-            db, AssetBlobs.local(settings.blob_dir), Sandbox(settings.limits), settings.ingest
+            db,
+            AssetBlobs.local(settings.blob_dir),
+            Sandbox(settings.limits),
+            settings.ingest,
+            partial(prepare, settings=settings.scan),
         )
         worker.run(stop)
+    except ModelIntegrityError as err:
+        log_event("worker_model_integrity", logging.CRITICAL, error=str(err))
+        raise SystemExit(1) from err
     finally:
         db.close()

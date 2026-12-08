@@ -44,3 +44,6 @@ CLAUDE.md
 
 # Local blob store (storage mode)
 data/
+
+# Downloaded model files (scripts/fetch_models.py)
+/models/

@@ -7,7 +7,8 @@ audit row is written in the same transaction as the change, so a change is never
 Uploads are asynchronous (M3). The API only does cheap checks (size, magic bytes), keeps the raw
 bytes in the ``incoming`` blob area and enqueues a job in the same transaction as the asset row.
 The worker (``ingest.py``) decodes in the sandbox and stores a metadata-free PNG; only that PNG is
-ever served (SR-07). Uploads are idempotent per owner and SHA-256 of the bytes.
+ever served (SR-07). Uploads are idempotent per owner and SHA-256 of the bytes. The worker also
+scans for prompt injection (M4): a suspicious image ends ``quarantined`` and is never served.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from sightguard.storage.repositories import (
     AuditRepository,
     JobRepository,
     NewAsset,
+    ScanReportRepository,
+    StoredScanReport,
 )
 
 MAX_PAGE_SIZE = 100
@@ -158,6 +161,22 @@ class AssetService:
             if record.status != READY:
                 raise SightGuardError(ErrorCode.NOT_READY, f"asset is {record.status}, not ready")
             return self.blobs.stored.get(asset_id)
+
+    def scan_report(self, caller: Caller, asset_id: str) -> StoredScanReport:
+        """The injection scan report (M4). 409 ``not_ready`` until the worker has scanned it.
+
+        Readable for quarantined assets too: it is how the owner learns why. Excerpts are
+        untrusted text from the image, for a human reviewer, never for a model to follow.
+        """
+        owner = caller.principal.require_owner(Scope.ASSETS_READ)
+        with self._audited(caller, "asset.scan", owner, _audit_id(asset_id)) as conn:
+            record = _found(
+                AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None
+            )
+            report = ScanReportRepository(conn).get(owner, asset_id)
+            if report is None:
+                raise SightGuardError(ErrorCode.NOT_READY, f"asset is {record.status}, not scanned")
+            return report
 
     def page(self, caller: Caller, limit: int, cursor: str | None) -> AssetPage:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)

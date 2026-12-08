@@ -31,7 +31,16 @@ type TransformFn = Callable[[bytes, TransformSpec, Limits], TransformResult]
 type _Reply = tuple[Literal["ok"], Any] | tuple[Literal["error"], SightGuardError]
 
 _CONTEXT = multiprocessing.get_context("forkserver")
-_CONTEXT.set_forkserver_preload(["sightguard.imaging"])
+_PRELOAD = ["sightguard.imaging"]
+_CONTEXT.set_forkserver_preload(_PRELOAD)
+
+
+def preload_modules(*modules: str) -> None:
+    """Also import ``modules`` once in the forkserver, so each child starts with them loaded.
+
+    Takes effect only if called before the first sandbox child starts the forkserver.
+    """
+    _CONTEXT.set_forkserver_preload([*_PRELOAD, *modules])
 
 
 def _set_limits(limits: Limits) -> None:

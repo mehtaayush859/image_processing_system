@@ -2,6 +2,7 @@
 
 from sightguard.imaging.model import (
     Axis,
+    DecodedUpload,
     Flip,
     Grayscale,
     Limits,
@@ -13,10 +14,18 @@ from sightguard.imaging.model import (
     TransformResult,
     TransformSpec,
 )
-from sightguard.imaging.pipeline import normalize, simulate, sniff_format, transform
+from sightguard.imaging.pipeline import (
+    decode_upload,
+    normalize,
+    normalize_decoded,
+    simulate,
+    sniff_format,
+    transform,
+)
 
 __all__ = [
     "Axis",
+    "DecodedUpload",
     "Flip",
     "Grayscale",
     "Limits",
@@ -27,7 +36,9 @@ __all__ = [
     "Thumbnail",
     "TransformResult",
     "TransformSpec",
+    "decode_upload",
     "normalize",
+    "normalize_decoded",
     "simulate",
     "sniff_format",
     "transform",

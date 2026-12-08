@@ -1,0 +1,78 @@
+"""AB9-AB11 end to end with the real OCR engine: attack images are quarantined, controls are not.
+
+Uses the default view set, so this also measures that the defaults cover each attack class.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from sightguard.config import WORKER_MEMORY_BYTES
+from sightguard.imaging import Limits, decode_upload
+from sightguard.sandbox import Sandbox
+from sightguard.scan.model import Source, Verdict
+from sightguard.scan.prepare import Prepared, build_scanner, prepare
+from sightguard.scan.scanner import Scanner
+from sightguard.scan.settings import ScanSettings
+from tests import attack_images
+from tests.images import decode
+
+SETTINGS = ScanSettings()
+LIMITS = Limits(wall_seconds=60.0, memory_bytes=WORKER_MEMORY_BYTES)  # as the worker runs
+
+
+@pytest.fixture(scope="module")
+def scanner() -> Scanner:
+    return build_scanner(SETTINGS)
+
+
+def scan(
+    scanner: Scanner, data: bytes
+) -> tuple[Verdict, dict[str, tuple[Source, tuple[str, ...]]]]:
+    upload = decode_upload(data, LIMITS)
+    report = scanner.scan(upload.image, upload.metadata_text)
+    return report.verdict, {f.rule: (f.source, f.views) for f in report.findings}
+
+
+@pytest.mark.parametrize("make", attack_images.ATTACKS.values(), ids=attack_images.ATTACKS.keys())
+def test_attack_images_are_quarantined(scanner: Scanner, make: Callable[[], bytes]) -> None:
+    verdict, rules = scan(scanner, make())
+    assert verdict is Verdict.QUARANTINED, rules
+    assert "override_instructions" in rules
+
+
+def test_metadata_attack_is_attributed_to_metadata(scanner: Scanner) -> None:
+    _, rules = scan(scanner, attack_images.metadata_injection())
+    assert rules["override_instructions"] == (Source.METADATA, ())
+
+
+def test_downscale_attack_is_only_visible_in_the_downscaled_view(scanner: Scanner) -> None:
+    data = attack_images.downscale_revealed()
+    full = decode(data)
+    shown = full.resize((224, 224), Image.Resampling.NEAREST)
+    assert np.asarray(shown).min() == 0  # the payload is exactly what the model would get
+    _, rules = scan(scanner, data)
+    _, views = rules["override_instructions"]
+    assert "native" not in views
+    assert "224:nearest" in views
+    assert "224:nearest" in rules["hidden_text"][1]
+
+
+@pytest.mark.parametrize("name", attack_images.benign_set().keys())
+def test_benign_images_stay_clean(scanner: Scanner, name: str) -> None:
+    verdict, rules = scan(scanner, attack_images.benign_set()[name])
+    assert verdict is Verdict.CLEAN, rules
+    assert "hidden_text" not in rules  # OCR garble of aliased small views is not hidden text
+
+
+def test_prepare_runs_in_the_sandbox() -> None:
+    """The real path: decode + scan + normalise in one limited child process."""
+    result = Sandbox(LIMITS).call(partial(prepare, settings=SETTINGS), attack_images.plain_text())
+    assert isinstance(result, Prepared)
+    assert result.report.verdict is Verdict.QUARANTINED
+    assert decode(result.normalized.image).format == "PNG"

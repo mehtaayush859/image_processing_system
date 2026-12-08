@@ -30,7 +30,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M1 | Hardened core service: gRPC and REST, sandbox, API keys, limits, CLI | Complete |
 | M2 | Postgres and pgvector storage, audit log, key revocation, rate limiting | Complete |
 | M3 | Asynchronous ingestion: Postgres job queue, worker, idempotent uploads, metadata allowlist | Complete |
-| M4 to M12 | Injection scanner, embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
+| M4 | Pre-flight prompt-injection scanner: multi-resolution OCR, rules, optional classifier, quarantine | Complete |
+| M5 to M12 | Embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -56,6 +57,11 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 - **Asynchronous ingestion:** uploads return `202` at once; a separate worker decodes them in the sandbox, keeps
   only an allowlist of metadata (size, capture time; never GPS), and marks each asset `ready` or `rejected`.
   Re-uploading the same bytes returns the existing asset. Crashed or failing jobs are retried, then rejected.
+- **Pre-flight prompt-injection scanner:** before an image can become `ready`, the worker reads its text with OCR
+  at full size and at the small sizes vision models downscale to (catching image-scaling attacks that only appear
+  after downscaling), scans metadata text too, and scores it with rules plus an optional local classifier
+  (ProtectAI deberta-v3 v2). Suspicious images become `quarantined`: stored for review, never served.
+  `GET /v1/assets/{id}/scan` explains the verdict. Offline: all models are local and pinned by SHA-256.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations and `sightguard keys create|revoke` and `sightguard db migrate`
   for administration.
@@ -107,6 +113,8 @@ The service applies defence in depth to untrusted file parsing. Each layer assum
 | Database | Servers use a least-privilege role (insert-only audit log, no key writes); audit log protected by triggers | Key minting or audit tampering after an API compromise |
 | Abuse | Per-IP and per-key token buckets; 429 with `Retry-After` | Key brute force, resource exhaustion |
 | Logging | Single-line JSON with escaped control characters | Log injection and forgery |
+| Injection scan | OCR at native and model-input sizes, metadata text, rules and optional classifier; fail closed; database trigger allows `ready` only with a clean report | Prompt injection through image text, image-scaling attacks, metadata injection |
+| Model supply chain | Every model file pinned by SHA-256 and verified at worker start-up; no downloads at runtime | Tampered or swapped models |
 
 **API key design:**
 - Keys have the form `sg_<12-hex id>_<43-char secret>`, and the secret carries 256 bits of entropy.
@@ -122,6 +130,9 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - Rate limits are per process; multiple replicas need a shared store (planned with M10).
 - Tenant isolation is enforced in the repository layer, not with Postgres row-level security.
 - Retention jobs for assets and audit events are not implemented yet.
+- The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
+  rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. Precision
+  and recall are measured in M8; quarantined assets have no release flow yet.
 - macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
   CPU limits. Linux, containers and Kubernetes enforce all limits.
 
@@ -179,14 +190,19 @@ SIGHTGUARD_DATABASE_URL="postgresql://sightguard_worker:<worker pw>@127.0.0.1:54
 ```
 
 Upload flow: `POST /v1/assets` returns `202` with `status: received` and a `Location` header. Poll
-`GET /v1/assets/{id}` until `status` is `ready` (or `rejected`, with `status_reason`); only then does
-`/content` return the PNG (before that: `409 not_ready`). Run more worker processes to scale; each job is processed
+`GET /v1/assets/{id}` until `status` is `ready`, `quarantined` (`injection_suspected`) or `rejected` (with
+`status_reason`); only a `ready` asset's `/content` returns the PNG (otherwise `409 not_ready`).
+`GET /v1/assets/{id}/scan` returns the scan report. Run more worker processes to scale; each job is processed
 once (`FOR UPDATE SKIP LOCKED`), and a job whose worker dies is retried after its lease (`SIGHTGUARD_INGEST__*`).
 
 Migrations and key administration use the admin URL. The servers connect as `sightguard_app`, which can read keys
 and only insert audit rows; a trigger also blocks changes to the audit log for every role. The worker connects as
-`sightguard_worker`, which can update only an asset's status and derived fields (never its owner or hash) and
-cannot read keys or the audit log.
+`sightguard_worker`, which can update only an asset's status and derived fields (never its owner or hash), insert
+(never change) scan reports, and cannot read keys or the audit log.
+
+Optional classifier: `uv sync --extra classifier`, `uv run python scripts/fetch_models.py models/` (738 MB, pinned
+revision, SHA-256 verified), then start the worker with `SIGHTGUARD_SCAN__CLASSIFIER=deberta` and
+`SIGHTGUARD_SCAN__MODEL_DIR=models`. Without it the scanner runs OCR and rules only.
 
 ## Usage
 
@@ -262,13 +278,16 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_LIMITS__MAX_OPS` | `10` | Maximum operations per request |
 | `SIGHTGUARD_LIMITS__WALL_SECONDS` | `30` | Wall-clock budget per request |
 | `SIGHTGUARD_LIMITS__CPU_SECONDS` | `20` | CPU budget per request |
-| `SIGHTGUARD_LIMITS__MEMORY_BYTES` | `1610612736` | Address-space limit per request (Linux) |
+| `SIGHTGUARD_LIMITS__MEMORY_BYTES` | `1610612736` (worker: `4294967296`) | Address-space limit per request (Linux); the worker needs more for the OCR and classifier runtimes |
 | `SIGHTGUARD_LIMITS__MAX_CONCURRENCY` | `4` | Concurrent sandboxed requests |
 | `SIGHTGUARD_DATABASE_URL` / `SIGHTGUARD_BLOB_DIR` | unset | Storage mode; set both (app role URL, blob directory) |
 | `SIGHTGUARD_DB_POOL_SIZE` | `10` | Connections per server process |
 | `SIGHTGUARD_MAX_ASSETS_PER_OWNER` | `1000` | Asset quota per owner |
 | `SIGHTGUARD_RATE_LIMITS__IP_PER_MINUTE` / `__IP_BURST` | `300` / `60` | Per-client-IP limit, applied before authentication |
 | `SIGHTGUARD_RATE_LIMITS__KEY_PER_MINUTE` / `__KEY_BURST` | `120` / `30` | Per-key limit, applied after authentication |
+| `SIGHTGUARD_SCAN__THRESHOLD` | `0.5` | Worker: risk score at or above which an asset is quarantined |
+| `SIGHTGUARD_SCAN__CLASSIFIER` / `__MODEL_DIR` | `none` / unset | Worker: `deberta` enables the optional classifier (needs the model directory) |
+| `SIGHTGUARD_SCAN__VIEW_SIZES` / `__RESAMPLERS` | `[224,336,768,1024]` / `["nearest","bicubic"]` | Worker: downscaled views OCR'd besides the native image |
 | `SIGHTGUARD_ADMIN_DATABASE_URL` | unset | CLI only: `db migrate`, `keys create --db`, `keys revoke` |
 
 ## API reference
@@ -307,7 +326,8 @@ Asset routes exist only in storage mode. Another owner's asset is indistinguisha
 | `POST /v1/assets` (multipart `image`) | `assets:write` | 202 `received` (processed by the worker); 200 with the existing asset if these bytes were already uploaded |
 | `GET /v1/assets?limit=&cursor=` | `assets:read` | Newest first; `next_cursor` for the next page |
 | `GET /v1/assets/{id}` | `assets:read` | Asset metadata |
-| `GET /v1/assets/{id}/content` | `assets:read` | The metadata-free PNG, as an attachment with `nosniff`; 409 until `ready` |
+| `GET /v1/assets/{id}/content` | `assets:read` | The metadata-free PNG, as an attachment with `nosniff`; 409 unless `ready` |
+| `GET /v1/assets/{id}/scan` | `assets:read` | Injection scan report: risk score, verdict, findings (excerpts are untrusted text); 409 until scanned |
 | `DELETE /v1/assets/{id}` | `assets:write` | 204 |
 
 ### gRPC
@@ -356,7 +376,8 @@ src/sightguard/
   config.py                   environment-based settings and bind/TLS validation
   service.py                  transport-independent application service (auth, rate limits)
   assets.py                   owner-scoped asset operations with audit events (upload = enqueue)
-  ingest.py                   ingest worker: claim, normalise in the sandbox, mark ready/rejected
+  ingest.py                   ingest worker: claim, scan + normalise in the sandbox, mark ready/quarantined/rejected
+  scan/                       injection scanner: views, OCR (RapidOCR), rules, optional classifier, model pins
   storage/                    Postgres pool, migrations (SQL), repositories, local blob store
   ratelimit.py                token-bucket rate limiter
   ids.py                      ULID generation and validation
@@ -369,12 +390,14 @@ src/sightguard/
 tests/
   imaging/                    operation correctness, limits, format gate, property-based tests
   api/                        REST/gRPC contract suite, attack regressions, CLI tests
+  scan/                       rules, views, scanner scoring, real-OCR attack images (AB9-AB11), model pins
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
 compose.yaml                  local Postgres + pgvector (loopback only)
 deploy/postgres/initdb/       creates the least-privilege app role
 scripts/gen_proto.py          protobuf and typed stub generation
+scripts/fetch_models.py       downloads the optional classifier at a pinned revision, verifies SHA-256
 Dockerfile                    multi-stage, digest-pinned, non-root runtime image
 .github/workflows/ci.yml      lint, type check, tests, dependency audit, secret scan, SAST, image scan
 ```
@@ -395,6 +418,7 @@ make format   # apply formatting and safe lint fixes
 | Unit tests | Each operation, verified with a marker pixel |
 | Property-based tests (Hypothesis) | Simulated sizes always bound the real output; malformed files after valid magic bytes always map to a defined error code |
 | Contract tests | Every behavioural case runs over both REST and gRPC, and both transports must return byte-identical images |
+| Injection attack images | Generated images with visible, low-contrast, tiny, downscale-revealed and metadata payloads must be quarantined by the real OCR scanner; benign documents, signs and photos must stay clean |
 | Attack regressions | Transform and decompression bombs, disallowed formats, polyglot files, the authentication and authorization matrix, filename fuzzing, log-injection attempts, and sandbox containment |
 
 Every REST route and every gRPC method must require authentication unless it is explicitly listed as public.

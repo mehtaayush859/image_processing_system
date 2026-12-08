@@ -14,6 +14,7 @@ from psycopg import errors
 from sightguard.auth import Scope, generate_key
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import new_ulid
+from sightguard.scan.model import Finding, ScanReport, Source, Verdict
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import MigrationError, check_current, load_migrations, migrate
 from sightguard.storage.repositories import (
@@ -23,6 +24,8 @@ from sightguard.storage.repositories import (
     KeyRepository,
     NewAsset,
     OwnerRepository,
+    ReadyAsset,
+    ScanReportRepository,
 )
 from tests.conftest import PgUrls
 
@@ -123,6 +126,11 @@ def raise_rollback(conn: psycopg.Connection) -> None:
         "TRUNCATE audit_events",
         "DROP TABLE assets",
         "CREATE TABLE sneaky (id int)",
+        "INSERT INTO scan_reports (asset_id, owner_id, risk_score, verdict, findings, "
+        "scanner_version) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV', "
+        "0, 'clean', '[]', 'x')",  # a forged clean report would bypass the scan gate
+        "UPDATE scan_reports SET verdict = 'clean'",
+        "DELETE FROM scan_reports",
     ],
 )
 def test_app_role_is_least_privilege(app_db: Database, statement: str) -> None:
@@ -338,8 +346,96 @@ def test_migration_0002_backfills_m2_assets(
                 (new_ulid(), owner, "b" * 64),
             )
             monkeypatch.undo()
-            assert migrate(conn) == [2]
+            assert migrate(conn) == [2, 3]
             row = conn.execute("SELECT status, status_reason FROM assets").fetchone()
         assert row == ("ready", None)
     finally:
         admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)'.encode())
+
+
+# --- scan reports and the quarantine gate (M4) ----------------------------------------------
+
+DERIVED = ReadyAsset(width=4, height=3, size_bytes=100, content_sha256="c" * 64, captured_at=None)
+QUARANTINED_REPORT = ScanReport(
+    0.9,
+    Verdict.QUARANTINED,
+    (Finding("override_instructions", Source.OCR, ("native",), 0.9, "ignore previous"),),
+    "rules-test;ocr=fake;classifier=none",
+)
+CLEAN_REPORT = ScanReport(0.0, Verdict.CLEAN, (), "rules-test;ocr=fake;classifier=none")
+
+
+def received_asset(admin: psycopg.Connection) -> tuple[str, str]:
+    owner = new_owner(admin)
+    record, _ = AssetRepository(admin).create(owner, new_asset(), max_assets=10)
+    return owner, record.id
+
+
+def test_scan_report_round_trip_is_owner_scoped(admin: psycopg.Connection) -> None:
+    owner, asset_id = received_asset(admin)
+    ScanReportRepository(admin).insert(owner, asset_id, QUARANTINED_REPORT)
+    stored = ScanReportRepository(admin).get(owner, asset_id)
+    assert stored is not None
+    assert (stored.risk_score, stored.verdict, stored.findings, stored.scanner_version) == (
+        0.9,
+        Verdict.QUARANTINED,
+        QUARANTINED_REPORT.findings,
+        QUARANTINED_REPORT.scanner_version,
+    )
+    assert ScanReportRepository(admin).get(new_owner(admin), asset_id) is None  # AB7
+
+
+def test_scan_report_must_belong_to_the_assets_owner(admin: psycopg.Connection) -> None:
+    _, asset_id = received_asset(admin)
+    with pytest.raises(errors.ForeignKeyViolation):
+        ScanReportRepository(admin).insert(new_owner(admin), asset_id, CLEAN_REPORT)
+
+
+def test_asset_becomes_ready_or_quarantined_only_with_a_matching_report(
+    admin: psycopg.Connection,
+) -> None:
+    owner, asset_id = received_asset(admin)
+    assets = AssetRepository(admin)
+    with pytest.raises(errors.CheckViolation, match="scan report"):
+        assets.mark_ready(owner, asset_id, DERIVED)  # no report at all
+    ScanReportRepository(admin).insert(owner, asset_id, QUARANTINED_REPORT)
+    with pytest.raises(errors.CheckViolation, match="scan report"):
+        assets.mark_ready(owner, asset_id, DERIVED)  # report says quarantine
+    assets.mark_quarantined(owner, asset_id, DERIVED, "injection_suspected")
+    record = assets.get(owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason, record.width) == (
+        "quarantined",
+        "injection_suspected",
+        4,
+    )
+
+
+def test_an_asset_cannot_be_inserted_ready(admin: psycopg.Connection) -> None:
+    owner = new_owner(admin)
+    with pytest.raises(errors.CheckViolation, match="scan report"):
+        admin.execute(
+            "INSERT INTO assets (id, owner_id, sha256, source_format, width, height, size_bytes, "
+            "status) VALUES (%s, %s, %s, 'png', 1, 1, 1, 'ready')",
+            (new_ulid(), owner, "d" * 64),
+        )
+
+
+def test_quarantine_needs_a_reason(admin: psycopg.Connection) -> None:
+    owner, asset_id = received_asset(admin)
+    ScanReportRepository(admin).insert(owner, asset_id, QUARANTINED_REPORT)
+    with pytest.raises(errors.CheckViolation):
+        admin.execute(
+            "UPDATE assets SET status = 'quarantined', width = 1, height = 1, size_bytes = 1 "
+            "WHERE id = %s",
+            (asset_id,),
+        )
+
+
+def test_deleting_an_asset_deletes_its_report(app_db: Database, admin: psycopg.Connection) -> None:
+    owner, asset_id = received_asset(admin)
+    ScanReportRepository(admin).insert(owner, asset_id, CLEAN_REPORT)
+    with app_db.transaction() as conn:
+        assert AssetRepository(conn).delete(owner, asset_id)
+    row = admin.execute("SELECT count(*) FROM scan_reports WHERE asset_id = %s", (asset_id,))
+    assert row.fetchone() == (0,)

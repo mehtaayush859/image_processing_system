@@ -18,6 +18,7 @@ from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.imaging.model import (
     Axis,
+    DecodedUpload,
     Flip,
     Grayscale,
     Limits,
@@ -36,6 +37,20 @@ _MAGIC: tuple[tuple[bytes, str], ...] = (
 )
 _EXIF_TIME_FORMAT = "%Y:%m:%d %H:%M:%S"
 _EXIF_TIME_LENGTH = 19  # exactly "YYYY:MM:DD HH:MM:SS"; anything longer is not trusted
+# Text-bearing metadata read for the injection scanner only (F3.3), then dropped with the rest.
+_TEXT_TAGS = (
+    ExifTags.Base.ImageDescription,
+    ExifTags.Base.Make,
+    ExifTags.Base.Model,
+    ExifTags.Base.Software,
+    ExifTags.Base.Artist,
+    ExifTags.Base.Copyright,
+)
+_XP_TAGS = (0x9C9B, 0x9C9C, 0x9C9D, 0x9C9E, 0x9C9F)  # Windows XPTitle..XPSubject, UTF-16LE
+_INFO_BYTES_KEYS = ("comment", "xmp")  # JPEG COM segment, XMP packet
+_UNICODE_PREFIX = b"UNICODE\0"  # EXIF UserComment charset codes are 8 bytes
+MAX_METADATA_VALUE = 1024  # characters kept per value
+MAX_METADATA_VALUES = 32
 # Modes PNG can store as-is; anything else is converted before encoding (fixes B4: CMYK).
 _PNG_MODES = frozenset({"1", "L", "LA", "I", "I;16", "RGB", "RGBA"})
 # Errors Pillow raises for malformed input. Anything else is a bug and surfaces as INTERNAL.
@@ -168,8 +183,33 @@ def _capture_time(exif: Image.Exif) -> datetime | None:
         return None
 
 
-def _decode(data: bytes, limits: Limits) -> tuple[Image.Image, datetime | None]:
-    """Decode the first frame within limits; also return the allowlisted capture time."""
+def _as_text(value: object, encoding: str = "utf-8") -> str:
+    if isinstance(value, bytes):
+        value = value.decode(encoding, errors="replace")
+    return value.replace("\x00", " ").strip() if isinstance(value, str) else ""
+
+
+def _user_comment(value: object) -> str:
+    if not isinstance(value, bytes):
+        return _as_text(value)
+    if value.startswith(_UNICODE_PREFIX):
+        return _as_text(value[8:], "utf-16")
+    return _as_text(value[8:])  # ASCII / undefined charset; JIS is read as best effort
+
+
+def _metadata_text(img: Image.Image, exif: Image.Exif) -> tuple[str, ...]:
+    """Every text-bearing metadata value, each capped, for scanning only (never stored)."""
+    values = [_as_text(exif.get(tag)) for tag in _TEXT_TAGS]
+    values += [_as_text(exif.get(tag), "utf-16-le") for tag in _XP_TAGS]
+    values.append(_user_comment(exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.UserComment)))
+    values += [_as_text(img.info.get(key)) for key in _INFO_BYTES_KEYS]
+    values += [_as_text(v) for v in img.info.values() if isinstance(v, str)]  # PNG text chunks
+    found = (v[:MAX_METADATA_VALUE] for v in values if v)
+    return tuple(dict.fromkeys(found))[:MAX_METADATA_VALUES]  # dedupe, keep order
+
+
+def decode_upload(data: bytes, limits: Limits) -> DecodedUpload:
+    """Decode the first frame within limits, with the capture time and metadata text."""
     if len(data) > limits.max_bytes:
         raise SightGuardError(
             ErrorCode.PAYLOAD_TOO_LARGE, f"image exceeds {limits.max_bytes} bytes"
@@ -184,7 +224,9 @@ def _decode(data: bytes, limits: Limits) -> tuple[Image.Image, datetime | None]:
             # The header gives the size before any pixel buffer exists (SR-04).
             _check_size(opened.size, limits, "input", ErrorCode.PAYLOAD_TOO_LARGE)
             opened.load()  # first frame only: animations are flattened to one still image
-            captured_at = _capture_time(opened.getexif())
+            exif = opened.getexif()
+            captured_at = _capture_time(exif)
+            metadata_text = _metadata_text(opened, exif)
             img = ImageOps.exif_transpose(opened)  # B8: honour camera orientation
     except Image.DecompressionBombError as exc:
         raise SightGuardError(ErrorCode.PAYLOAD_TOO_LARGE, "image has too many pixels") from exc
@@ -192,17 +234,25 @@ def _decode(data: bytes, limits: Limits) -> tuple[Image.Image, datetime | None]:
         raise SightGuardError(ErrorCode.PAYLOAD_TOO_LARGE, "image has too many pixels") from exc
     except _DECODE_ERRORS as exc:
         raise SightGuardError(ErrorCode.CORRUPT_IMAGE, f"could not decode {fmt} image") from exc
-    return _normalise_mode(img), captured_at
+    return DecodedUpload(_normalise_mode(img), captured_at, metadata_text)
+
+
+def normalize_decoded(upload: DecodedUpload) -> Normalized:
+    """Re-encode a decoded upload for storage, keeping only the allowlisted metadata.
+
+    Clears ``upload.image.info`` (as every encode here does); the pixels are untouched.
+    """
+    img = upload.image
+    return Normalized(_encode_png(img), img.width, img.height, upload.captured_at)
 
 
 def normalize(data: bytes, limits: Limits) -> Normalized:
     """Prepare an upload for storage: decode, orient, drop all metadata but the allowlist."""
-    img, captured_at = _decode(data, limits)
-    return Normalized(_encode_png(img), img.width, img.height, captured_at)
+    return normalize_decoded(decode_upload(data, limits))
 
 
 def transform(data: bytes, spec: TransformSpec, limits: Limits) -> TransformResult:
-    img, _ = _decode(data, limits)
+    img = decode_upload(data, limits).image
     bound = simulate(img.size, spec, limits)
 
     for op in spec.ops:
