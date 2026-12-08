@@ -67,3 +67,6 @@ class ScanReport:
     verdict: Verdict
     findings: tuple[Finding, ...]  # highest score first
     scanner_version: str
+    # Native-view OCR text (untrusted, capped) for keyword search (M5). Indexed only for clean
+    # assets; not part of the stored report.
+    ocr_text: str = ""

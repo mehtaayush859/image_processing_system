@@ -34,6 +34,7 @@ class Scope(StrEnum):
     TRANSFORM = "transform"
     ASSETS_READ = "assets:read"
     ASSETS_WRITE = "assets:write"
+    SEARCH = "search"
 
 
 class ApiKeyRecord(BaseModel):

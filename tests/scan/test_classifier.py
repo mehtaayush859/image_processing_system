@@ -23,6 +23,7 @@ from sightguard.scan.model import Verdict
 from sightguard.scan.models import verify
 from sightguard.scan.prepare import prepare
 from sightguard.scan.settings import ScanSettings
+from sightguard.search.settings import SearchSettings
 from tests.attack_images import plain_text
 
 MODEL_DIR_ENV = "SIGHTGUARD_TEST_MODEL_DIR"
@@ -88,7 +89,7 @@ def test_real_model_runs_inside_the_sandbox_limits(real: DebertaClassifier) -> N
     """The 738 MB model must fit the sandbox's memory limit (RLIMIT_AS is enforced on Linux)."""
     settings = ScanSettings(classifier="deberta", model_dir=Path(os.environ[MODEL_DIR_ENV]))
     result = Sandbox(Limits(memory_bytes=WORKER_MEMORY_BYTES)).call(
-        partial(prepare, settings=settings), plain_text()
+        partial(prepare, settings=settings, search=SearchSettings()), plain_text()
     )
     assert result.report.verdict is Verdict.QUARANTINED
     assert "classifier" in {f.rule for f in result.report.findings}

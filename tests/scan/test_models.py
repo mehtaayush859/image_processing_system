@@ -10,6 +10,7 @@ import pytest
 from sightguard.scan.models import ModelIntegrityError, PinnedFile, verify
 from sightguard.scan.prepare import verify_models
 from sightguard.scan.settings import ScanSettings
+from sightguard.search.settings import SearchSettings
 
 
 def pin(directory: Path, name: str, data: bytes) -> PinnedFile:
@@ -34,9 +35,16 @@ def test_a_missing_file_is_refused(tmp_path: Path) -> None:
 
 
 def test_bundled_ocr_models_match_their_pins() -> None:
-    verify_models(ScanSettings())  # the installed rapidocr wheel ships exactly what we pinned
+    verify_models(
+        ScanSettings(), SearchSettings()
+    )  # the installed rapidocr wheel ships exactly what we pinned
 
 
 def test_an_enabled_classifier_without_its_files_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ModelIntegrityError, match="missing"):
-        verify_models(ScanSettings(classifier="deberta", model_dir=tmp_path))
+        verify_models(ScanSettings(classifier="deberta", model_dir=tmp_path), SearchSettings())
+
+
+def test_an_enabled_embedder_without_its_files_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ModelIntegrityError, match="missing"):
+        verify_models(ScanSettings(), SearchSettings(embedder="clip", model_dir=tmp_path))

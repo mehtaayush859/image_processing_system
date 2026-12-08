@@ -19,6 +19,7 @@ from sightguard.scan.model import Source, Verdict
 from sightguard.scan.prepare import Prepared, build_scanner, prepare
 from sightguard.scan.scanner import Scanner
 from sightguard.scan.settings import ScanSettings
+from sightguard.search.settings import SearchSettings
 from tests import attack_images
 from tests.images import decode
 
@@ -72,7 +73,19 @@ def test_benign_images_stay_clean(scanner: Scanner, name: str) -> None:
 
 def test_prepare_runs_in_the_sandbox() -> None:
     """The real path: decode + scan + normalise in one limited child process."""
-    result = Sandbox(LIMITS).call(partial(prepare, settings=SETTINGS), attack_images.plain_text())
+    result = Sandbox(LIMITS).call(
+        partial(prepare, settings=SETTINGS, search=SearchSettings()), attack_images.plain_text()
+    )
     assert isinstance(result, Prepared)
     assert result.report.verdict is Verdict.QUARANTINED
     assert decode(result.normalized.image).format == "PNG"
+
+
+def test_clean_upload_keeps_its_text_and_is_not_embedded_without_an_embedder() -> None:
+    document = attack_images.benign_set()["document"]
+    result = Sandbox(LIMITS).call(
+        partial(prepare, settings=SETTINGS, search=SearchSettings()), document
+    )
+    assert result.report.verdict is Verdict.CLEAN
+    assert result.report.ocr_text  # the native-view text, for keyword search
+    assert result.embedding is None

@@ -45,7 +45,7 @@ from sightguard.storage.repositories import (
 )
 from tests import preparers
 from tests.conftest import PgUrls
-from tests.images import unique_png
+from tests.images import text_png, unique_png
 
 LIMITS = Limits(wall_seconds=10.0)
 FAST = IngestSettings(poll_seconds=0.05, retry_base_seconds=0.0)
@@ -295,6 +295,30 @@ def test_clean_scan_makes_the_asset_ready_with_its_report(
     assert (report.verdict, report.findings) == (Verdict.CLEAN, ())
 
 
+def index_row(admin: psycopg.Connection, asset_id: str) -> tuple[object, ...] | None:
+    return admin.execute(
+        "SELECT embedding_model, embedding IS NOT NULL, ocr_text FROM search_index "
+        "WHERE asset_id = %s",
+        (asset_id,),
+    ).fetchone()
+
+
+def test_a_clean_asset_is_indexed_with_its_vector_and_text(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner, text_png((200, 0, 0), "Quarterly roadmap"))
+    assert make_worker(worker_db, blobs).run_once()
+    assert index_row(admin, asset_id) == ("fake-colour", True, "Quarterly roadmap")
+
+
+def test_without_an_embedder_a_clean_asset_is_indexed_for_keywords_only(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner, text_png((0, 0, 200), "roadmap"))
+    assert make_worker(worker_db, blobs, preparer=preparers.clean_without_embedder).run_once()
+    assert index_row(admin, asset_id) == (None, False, "roadmap")
+
+
 def test_suspicious_image_is_quarantined_stored_and_reported(
     app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
 ) -> None:
@@ -310,6 +334,7 @@ def test_suspicious_image_is_quarantined_stored_and_reported(
     assert report is not None
     assert (report.verdict, report.findings) == (Verdict.QUARANTINED, (preparers.SUSPICIOUS,))
     assert blobs.stored.get(asset_id)  # kept for review
+    assert index_row(admin, asset_id) is None  # never searchable (SR-22)
     with pytest.raises(SightGuardError):
         blobs.incoming.get(asset_id)
 
@@ -431,6 +456,9 @@ def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> No
         "CREATE TABLE sneaky (id int)",
         "UPDATE scan_reports SET verdict = 'clean'",  # reports are write-once
         "DELETE FROM scan_reports",
+        "SELECT * FROM search_index",  # write-only: the worker never reads vectors back
+        "UPDATE search_index SET ocr_text = ''",
+        "DELETE FROM search_index",
     ],
 )
 def test_worker_role_is_least_privilege(worker_db: Database, statement: str) -> None:

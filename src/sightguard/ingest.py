@@ -6,9 +6,11 @@ Delivery is at least once, so every step is idempotent (see docs/concepts/m3-ide
 
 1. reap jobs whose worker died on their last allowed attempt -> ``rejected: processing_failed``,
 2. claim the next job (lease + attempt counted),
-3. in the sandbox: decode, scan for prompt injection (OCR views + metadata), normalise to PNG,
+3. in the sandbox: decode, scan for prompt injection (OCR views + metadata), embed the image if
+   it is clean (M5), normalise to PNG,
 4. store the PNG under the asset ID (atomic rename: rewriting it on a retry is harmless),
-5. in one transaction: fenced job update + scan report + ``ready``/``quarantined`` + audit event,
+5. in one transaction: fenced job update + scan report + search index row (clean only) +
+   ``ready``/``quarantined`` + audit event,
 6. delete the raw upload.
 
 Failures: permanent errors (the file itself is bad) reject at once; transient ones (busy, storage
@@ -47,6 +49,7 @@ from sightguard.storage.repositories import (
     ReadyAsset,
     ScanReportRepository,
 )
+from sightguard.storage.search import SearchIndexRepository
 
 type Preparer = Callable[[bytes, Limits], Prepared]
 
@@ -142,9 +145,12 @@ class IngestWorker:
             if owned:
                 ScanReportRepository(conn).insert(job.owner_id, job.asset_id, report)
                 assets = AssetRepository(conn)
-                if quarantined:  # stored for review, never served (SR-22)
+                if quarantined:  # stored for review, never served or indexed (SR-22)
                     assets.mark_quarantined(job.owner_id, job.asset_id, ready, INJECTION_SUSPECTED)
                 else:
+                    SearchIndexRepository(conn).insert(
+                        job.owner_id, job.asset_id, report.ocr_text, prepared.embedding
+                    )
                     assets.mark_ready(job.owner_id, job.asset_id, ready)
                 AuditRepository(conn).insert(_event(job, outcome))
         if not owned:
@@ -208,14 +214,15 @@ def main() -> None:
     try:
         with db.transaction() as conn:
             check_current(conn)
-        verify_models(settings.scan)  # refuse to start on a tampered or missing model (SR-51)
+        # Refuse to start on a tampered or missing model (SR-51).
+        verify_models(settings.scan, settings.search)
         preload_modules(*PRELOAD)
         worker = IngestWorker(
             db,
             AssetBlobs.local(settings.blob_dir),
             Sandbox(settings.limits),
             settings.ingest,
-            partial(prepare, settings=settings.scan),
+            partial(prepare, settings=settings.scan, search=settings.search),
         )
         worker.run(stop)
     except ModelIntegrityError as err:

@@ -131,6 +131,10 @@ def raise_rollback(conn: psycopg.Connection) -> None:
         "0, 'clean', '[]', 'x')",  # a forged clean report would bypass the scan gate
         "UPDATE scan_reports SET verdict = 'clean'",
         "DELETE FROM scan_reports",
+        "INSERT INTO search_index (asset_id, owner_id) VALUES "
+        "('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV')",  # planting search results
+        "UPDATE search_index SET ocr_text = ''",
+        "DELETE FROM search_index",
     ],
 )
 def test_app_role_is_least_privilege(app_db: Database, statement: str) -> None:
@@ -346,7 +350,7 @@ def test_migration_0002_backfills_m2_assets(
                 (new_ulid(), owner, "b" * 64),
             )
             monkeypatch.undo()
-            assert migrate(conn) == [2, 3]
+            assert migrate(conn) == [2, 3, 4]
             row = conn.execute("SELECT status, status_reason FROM assets").fetchone()
         assert row == ("ready", None)
     finally:

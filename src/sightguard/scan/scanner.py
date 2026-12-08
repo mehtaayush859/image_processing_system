@@ -31,6 +31,7 @@ HIDDEN_MIN_WORDS = 3  # fewer new words is OCR noise, not hidden text
 HIDDEN_MIN_CONFIDENCE = 0.9
 CLASSIFIER_MIN_FINDING = 0.5  # classifier probabilities below this are not reported
 MAX_FINDINGS = 32
+MAX_OCR_TEXT = 4000  # characters of native-view text kept for keyword search
 _NATIVE = "native"
 _WORD = re.compile(r"[^\W\d_]{3,}")  # words of three or more letters
 
@@ -114,6 +115,7 @@ class Scanner:
         risk = 0.0
         texts: dict[str, tuple[Source, list[str]]] = {}  # distinct text -> where it was seen
         native_words: set[str] = set()
+        native_text = ""
         for label, text, confident in self._read_views(image):
             weights = []
             for match in match_rules(text):
@@ -121,6 +123,7 @@ class Scanner:
                 weights.append(match.weight)
             if label == _NATIVE:
                 native_words = set(_words(text))
+                native_text = text[:MAX_OCR_TEXT]
             elif hidden := _hidden_words(confident, native_words):
                 excerpt = " ".join(hidden)[:MAX_EXCERPT]
                 findings.add("hidden_text", Source.OCR, [label], HIDDEN_TEXT_WEIGHT, excerpt)
@@ -137,7 +140,7 @@ class Scanner:
         if self.classifier is not None:
             risk = max(risk, _classify(self.classifier, texts, findings))
         verdict = Verdict.QUARANTINED if risk >= self.settings.threshold else Verdict.CLEAN
-        return ScanReport(round(risk, 4), verdict, findings.result(), self.version)
+        return ScanReport(round(risk, 4), verdict, findings.result(), self.version, native_text)
 
     def _read_views(self, image: Image.Image) -> list[tuple[str, str, str]]:
         """Per view (native first): its label, the text of lines above ``min_confidence`` (for
