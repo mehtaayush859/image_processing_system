@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from sightguard.imaging import (
     Axis,
@@ -140,3 +140,36 @@ class ErrorDetail(BaseModel):
 
 class ErrorOut(BaseModel):
     error: ErrorDetail
+
+
+class SearchIn(BaseModel):
+    """Exactly one of `query` (text) and `similar_to` (one of your asset IDs)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    query: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Words to find in images (OCR text) and, with an embedder, what they show",
+    )
+    similar_to: str | None = Field(
+        default=None, min_length=26, max_length=26, description="Find images like this asset"
+    )
+    limit: int = Field(default=10, ge=1, le=50)
+    created_after: AwareDatetime | None = None
+    created_before: AwareDatetime | None = None
+    max_risk: float | None = Field(
+        default=None, ge=0, le=1, description="Only assets whose scan risk score is at most this"
+    )
+
+
+class SearchHitOut(BaseModel):
+    asset: AssetOut
+    score: float = Field(description="Reciprocal-rank-fusion score: higher is better")
+    vector_rank: int | None = Field(description="1-based rank by image similarity, if found")
+    keyword_rank: int | None = Field(description="1-based rank by OCR keywords, if found")
+
+
+class SearchOut(BaseModel):
+    items: list[SearchHitOut]
+    rankers: list[str] = Field(description="Rankers that ran: vector, keyword")

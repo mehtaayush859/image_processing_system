@@ -98,7 +98,7 @@ class AssetService:
             AuditRepository(conn).insert(event)
 
     @contextmanager
-    def _audited(
+    def audited(
         self, caller: Caller, action: str, owner_id: str, asset_id: str | None
     ) -> Iterator[psycopg.Connection]:
         """A transaction that records ``action`` as ok on commit, or its error code on failure."""
@@ -149,12 +149,12 @@ class AssetService:
 
     def get(self, caller: Caller, asset_id: str) -> AssetRecord:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
-        with self._audited(caller, "asset.read", owner, _audit_id(asset_id)) as conn:
+        with self.audited(caller, "asset.read", owner, audit_id(asset_id)) as conn:
             return _found(AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None)
 
     def content(self, caller: Caller, asset_id: str) -> bytes:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
-        with self._audited(caller, "asset.content", owner, _audit_id(asset_id)) as conn:
+        with self.audited(caller, "asset.content", owner, audit_id(asset_id)) as conn:
             record = _found(
                 AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None
             )
@@ -169,7 +169,7 @@ class AssetService:
         untrusted text from the image, for a human reviewer, never for a model to follow.
         """
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
-        with self._audited(caller, "asset.scan", owner, _audit_id(asset_id)) as conn:
+        with self.audited(caller, "asset.scan", owner, audit_id(asset_id)) as conn:
             record = _found(
                 AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None
             )
@@ -184,7 +184,7 @@ class AssetService:
             raise SightGuardError(ErrorCode.INVALID_REQUEST, f"limit must be 1-{MAX_PAGE_SIZE}")
         if cursor is not None and not is_ulid(cursor):
             raise SightGuardError(ErrorCode.INVALID_REQUEST, "invalid cursor")
-        with self._audited(caller, "asset.list", owner, None) as conn:
+        with self.audited(caller, "asset.list", owner, None) as conn:
             items = AssetRepository(conn).page(owner, limit, cursor)
         next_cursor = items[-1].id if len(items) == limit else None
         return AssetPage(items, next_cursor)
@@ -196,23 +196,23 @@ class AssetService:
         (its fenced update matches nothing) and removes what it wrote.
         """
         owner = caller.principal.require_owner(Scope.ASSETS_WRITE)
-        with self._audited(caller, "asset.delete", owner, _audit_id(asset_id)) as conn:
+        with self.audited(caller, "asset.delete", owner, audit_id(asset_id)) as conn:
             if not (is_ulid(asset_id) and AssetRepository(conn).delete(owner, asset_id)):
-                raise _not_found()
+                raise not_found()
             self.blobs.delete_all(asset_id)
 
 
-def _not_found() -> SightGuardError:
+def not_found() -> SightGuardError:
     # Same answer for "does not exist" and "belongs to someone else": no existence oracle.
     return SightGuardError(ErrorCode.NOT_FOUND, "asset not found")
 
 
 def _found(record: AssetRecord | None) -> AssetRecord:
     if record is None:
-        raise _not_found()
+        raise not_found()
     return record
 
 
-def _audit_id(asset_id: str) -> str | None:
+def audit_id(asset_id: str) -> str | None:
     """Only well-formed IDs go into the audit log; arbitrary client strings never do."""
     return asset_id if is_ulid(asset_id) else None
