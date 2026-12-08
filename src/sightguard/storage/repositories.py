@@ -14,10 +14,12 @@ from datetime import datetime
 import psycopg
 from psycopg import sql
 from psycopg.rows import class_row
+from psycopg.types.json import Jsonb
 
 from sightguard.auth import ApiKeyRecord, Scope
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import new_ulid
+from sightguard.scan.model import Finding, ScanReport, Source, Verdict
 
 OWNER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")  # same rule as the owners CHECK
 _QUOTA_LOCK_CLASS = 1  # two-int advisory-lock space, separate from the migration lock
@@ -57,6 +59,18 @@ class ReadyAsset:
     size_bytes: int
     content_sha256: str
     captured_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredScanReport:
+    """A scan report as stored for an asset (one per asset, written once by the worker)."""
+
+    asset_id: str
+    risk_score: float
+    verdict: Verdict
+    findings: tuple[Finding, ...]
+    scanner_version: str
+    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,11 +234,25 @@ class AssetRepository:
         return cur.rowcount == 1
 
     def mark_ready(self, owner_id: str, asset_id: str, ready: ReadyAsset) -> None:
-        """Worker only: the app role has no UPDATE on assets."""
+        """Worker only (the app role has no UPDATE on assets); needs a clean scan report first."""
+        self._mark_processed(owner_id, asset_id, ready, "ready", None)
+
+    def mark_quarantined(
+        self, owner_id: str, asset_id: str, ready: ReadyAsset, reason: str
+    ) -> None:
+        """Worker only; needs a quarantined scan report first. ``reason`` is a code."""
+        self._mark_processed(owner_id, asset_id, ready, "quarantined", reason)
+
+    def _mark_processed(
+        self, owner_id: str, asset_id: str, ready: ReadyAsset, status: str, reason: str | None
+    ) -> None:
         self._conn.execute(
-            "UPDATE assets SET status = 'ready', width = %s, height = %s, size_bytes = %s, "
-            "content_sha256 = %s, captured_at = %s WHERE owner_id = %s AND id = %s",
+            "UPDATE assets SET status = %s, status_reason = %s, width = %s, height = %s, "
+            "size_bytes = %s, content_sha256 = %s, captured_at = %s "
+            "WHERE owner_id = %s AND id = %s",
             (
+                status,
+                reason,
                 ready.width,
                 ready.height,
                 ready.size_bytes,
@@ -241,6 +269,69 @@ class AssetRepository:
             "UPDATE assets SET status = 'rejected', status_reason = %s "
             "WHERE owner_id = %s AND id = %s",
             (reason, owner_id, asset_id),
+        )
+
+
+def _finding_json(finding: Finding) -> dict[str, object]:
+    return {
+        "rule": finding.rule,
+        "source": finding.source.value,
+        "views": list(finding.views),
+        "score": finding.score,
+        "excerpt": finding.excerpt,
+    }
+
+
+def _finding(row: dict[str, object]) -> Finding:
+    views, score = row["views"], row["score"]
+    if not isinstance(views, list) or not isinstance(score, int | float):
+        raise TypeError("malformed scan finding")  # written only by _finding_json
+    return Finding(
+        rule=str(row["rule"]),
+        source=Source(str(row["source"])),
+        views=tuple(str(v) for v in views),
+        score=float(score),
+        excerpt=str(row["excerpt"]),
+    )
+
+
+class ScanReportRepository:
+    """Scan reports, scoped by owner like assets (SR-13). Only the worker can insert them."""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self._conn = conn
+
+    def insert(self, owner_id: str, asset_id: str, report: ScanReport) -> None:
+        self._conn.execute(
+            "INSERT INTO scan_reports "
+            "(asset_id, owner_id, risk_score, verdict, findings, scanner_version) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                asset_id,
+                owner_id,
+                report.risk_score,
+                report.verdict.value,
+                Jsonb([_finding_json(f) for f in report.findings]),
+                report.scanner_version,
+            ),
+        )
+
+    def get(self, owner_id: str, asset_id: str) -> StoredScanReport | None:
+        row = self._conn.execute(
+            "SELECT asset_id, risk_score, verdict, findings, scanner_version, created_at "
+            "FROM scan_reports WHERE owner_id = %s AND asset_id = %s",
+            (owner_id, asset_id),
+        ).fetchone()
+        if row is None:
+            return None
+        asset, risk, verdict, findings, version, created_at = row
+        return StoredScanReport(
+            asset_id=asset,
+            risk_score=risk,
+            verdict=Verdict(verdict),
+            findings=tuple(_finding(f) for f in findings),
+            scanner_version=version,
+            created_at=created_at,
         )
 
 

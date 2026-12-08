@@ -35,6 +35,7 @@ from sightguard.storage.repositories import KeyRepository, OwnerRepository
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS, operations
 from tests.conftest import PgUrls
 from tests.images import decode, disallowed_formats, encode, marker_png, unique_png
+from tests.preparers import SUSPICIOUS, clean, suspicious
 
 MAX_ASSETS = 5
 
@@ -97,7 +98,9 @@ def client(storage_settings: Settings) -> Iterator[TestClient]:
 def worker(pg: PgUrls, blob_dir: Path) -> Iterator[IngestWorker]:
     db = Database(pg.worker, pool_size=2)
     db.open()
-    yield IngestWorker(db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings())
+    yield IngestWorker(
+        db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), clean
+    )
     db.close()
 
 
@@ -210,7 +213,11 @@ def test_round_trip_stores_only_normalised_png(
     ).exists()  # raw upload removed once processed
 
     assert client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw)).status_code == 204
-    for path in (f"/v1/assets/{asset_id}", f"/v1/assets/{asset_id}/content"):
+    for path in (
+        f"/v1/assets/{asset_id}",
+        f"/v1/assets/{asset_id}/content",
+        f"/v1/assets/{asset_id}/scan",
+    ):
         assert client.get(path, headers=bearer(alice.ro)).status_code == 404
     assert client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw)).status_code == 404
     assert asset_id not in blob_files(blob_dir)  # the bytes went with the row
@@ -254,6 +261,55 @@ def test_undecodable_upload_is_rejected_by_the_worker(
     assert asset_id not in blob_files(blob_dir)
 
 
+# --- M4: injection scan and quarantine ------------------------------------------------------
+
+
+def test_scan_report_explains_a_ready_asset(
+    client: TestClient, worker: IngestWorker, alice: Tenant, pg: PgUrls
+) -> None:
+    asset_id = str(upload(client, alice.rw)["id"])
+    resp = client.get(f"/v1/assets/{asset_id}/scan", headers=bearer(alice.ro))
+    assert (resp.status_code, resp.json()["error"]["code"]) == (409, "not_ready")
+    drain(worker)
+    body = client.get(f"/v1/assets/{asset_id}/scan", headers=bearer(alice.ro)).json()
+    assert (body["asset_id"], body["verdict"], body["findings"]) == (asset_id, "clean", [])
+    outcomes = [
+        outcome for action, outcome, _ in audit_rows(pg, alice.owner_id) if action == "asset.scan"
+    ]
+    assert outcomes == ["not_ready", "ok"]
+
+
+def test_quarantined_asset_is_never_served_but_its_report_is(
+    client: TestClient, pg: PgUrls, blob_dir: Path, alice: Tenant
+) -> None:
+    asset_id = str(upload(client, alice.rw)["id"])
+    db = Database(pg.worker, pool_size=1)
+    db.open()
+    try:
+        drain(
+            IngestWorker(
+                db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), suspicious
+            )
+        )
+    finally:
+        db.close()
+    body = client.get(f"/v1/assets/{asset_id}", headers=bearer(alice.ro)).json()
+    assert (body["status"], body["status_reason"]) == ("quarantined", "injection_suspected")
+    resp = client.get(f"/v1/assets/{asset_id}/content", headers=bearer(alice.ro))
+    assert (resp.status_code, resp.json()["error"]["code"]) == (409, "not_ready")
+    report = client.get(f"/v1/assets/{asset_id}/scan", headers=bearer(alice.ro)).json()
+    assert report["verdict"] == "quarantined"
+    assert report["findings"] == [
+        {
+            "rule": SUSPICIOUS.rule,
+            "source": "ocr",
+            "views": ["native"],
+            "score": SUSPICIOUS.score,
+            "excerpt": SUSPICIOUS.excerpt,
+        }
+    ]
+
+
 # --- AB7: tenant isolation ------------------------------------------------------------------
 
 
@@ -264,6 +320,7 @@ def test_other_tenant_cannot_see_or_touch_assets(
     for method, path in [
         ("GET", f"/v1/assets/{asset_id}"),
         ("GET", f"/v1/assets/{asset_id}/content"),
+        ("GET", f"/v1/assets/{asset_id}/scan"),
         ("DELETE", f"/v1/assets/{asset_id}"),
     ]:
         resp = client.request(method, path, headers=bearer(bob.rw))
@@ -279,7 +336,11 @@ def test_other_tenant_cannot_see_or_touch_assets(
 
 @pytest.mark.parametrize("asset_id", ["not-a-ulid", "01arz3ndektsv4rrffq69g5fav", "%2E%2E%2Fx"])
 def test_malformed_ids_are_not_found(client: TestClient, alice: Tenant, asset_id: str) -> None:
-    for path in (f"/v1/assets/{asset_id}", f"/v1/assets/{asset_id}/content"):
+    for path in (
+        f"/v1/assets/{asset_id}",
+        f"/v1/assets/{asset_id}/content",
+        f"/v1/assets/{asset_id}/scan",
+    ):
         assert client.get(path, headers=bearer(alice.ro)).status_code == 404
     assert client.delete(f"/v1/assets/{asset_id}", headers=bearer(alice.rw)).status_code == 404
 

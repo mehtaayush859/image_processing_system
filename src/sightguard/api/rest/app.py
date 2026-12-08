@@ -28,6 +28,8 @@ from sightguard.api.rest.schemas import (
     AssetOut,
     AssetPageOut,
     ErrorOut,
+    FindingOut,
+    ScanReportOut,
     TransformOut,
     TransformSpecIn,
 )
@@ -206,6 +208,28 @@ def _asset_routes(v1: APIRouter) -> None:
             "Content-Disposition": f'attachment; filename="{asset_id}.png"',
         }
         return Response(data, media_type="image/png", headers=headers)
+
+    @v1.get("/assets/{asset_id}/scan", response_model=ScanReportOut, tags=["assets"])
+    def get_asset_scan(request: Request, principal: AssetReader, asset_id: str) -> ScanReportOut:
+        """Why an asset is ready or quarantined. 409 `not_ready` until it has been scanned."""
+        report = _assets(request).scan_report(_caller(request, principal), asset_id)
+        return ScanReportOut(
+            asset_id=report.asset_id,
+            risk_score=report.risk_score,
+            verdict=report.verdict.value,
+            findings=[
+                FindingOut(
+                    rule=f.rule,
+                    source=f.source.value,
+                    views=list(f.views),
+                    score=f.score,
+                    excerpt=f.excerpt,
+                )
+                for f in report.findings
+            ],
+            scanner_version=report.scanner_version,
+            created_at=report.created_at,
+        )
 
     @v1.delete("/assets/{asset_id}", status_code=204, response_class=Response, tags=["assets"])
     def delete_asset(request: Request, principal: AssetWriter, asset_id: str) -> Response:

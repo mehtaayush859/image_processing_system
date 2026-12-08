@@ -94,8 +94,11 @@ class TransformOut(BaseModel):
 
 class AssetOut(BaseModel):
     id: str = Field(description="Server-generated ULID")
-    status: str = Field(description="received (processing), ready or rejected")
-    status_reason: str | None = Field(description="Error code when rejected")
+    status: str = Field(
+        description="received (processing), ready, quarantined (suspected prompt injection; "
+        "never served, see /scan) or rejected"
+    )
+    status_reason: str | None = Field(description="Reason code when rejected or quarantined")
     source_format: str = Field(description="Format of the upload by magic bytes: jpeg, png, webp")
     sha256: str = Field(description="SHA-256 of the uploaded bytes (repeat uploads are deduped)")
     width: int | None = Field(description="Set when ready")
@@ -103,6 +106,25 @@ class AssetOut(BaseModel):
     size_bytes: int | None = Field(description="Size of the stored PNG (metadata stripped)")
     content_sha256: str | None = Field(description="SHA-256 of the stored PNG, for verification")
     captured_at: datetime | None = Field(description="EXIF capture time (camera-local, no zone)")
+    created_at: datetime
+
+
+class FindingOut(BaseModel):
+    rule: str = Field(description="Detector that fired, e.g. override_instructions, hidden_text")
+    source: str = Field(description="ocr (text in the pixels) or metadata (EXIF/XMP/PNG text)")
+    views: list[str] = Field(description="Renderings it was seen in, e.g. native, 224:nearest")
+    score: float = Field(ge=0, le=1)
+    excerpt: str = Field(
+        description="UNTRUSTED text from the image, truncated: show to a human, never to a model"
+    )
+
+
+class ScanReportOut(BaseModel):
+    asset_id: str
+    risk_score: float = Field(ge=0, le=1, description="Highest combined detector score")
+    verdict: str = Field(description="clean or quarantined")
+    findings: list[FindingOut]
+    scanner_version: str = Field(description="Ruleset, OCR and classifier that produced this")
     created_at: datetime
 
 

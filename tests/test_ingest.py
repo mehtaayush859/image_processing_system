@@ -17,12 +17,21 @@ import pytest
 from psycopg import errors
 from pydantic import SecretStr, ValidationError
 
-from sightguard.config import IngestSettings, WorkerSettings
+from sightguard.config import IngestSettings, WorkerLimits, WorkerSettings
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import new_ulid
-from sightguard.imaging import Limits, Normalized, normalize
-from sightguard.ingest import PROCESSING_FAILED, IngestWorker, Normalizer
+from sightguard.imaging import Limits
+from sightguard.ingest import (
+    INJECTION_SUSPECTED,
+    PROCESSING_FAILED,
+    IngestWorker,
+    Preparer,
+    main,
+)
+from sightguard.logs import JsonFormatter
 from sightguard.sandbox import Sandbox
+from sightguard.scan.model import Verdict
+from sightguard.scan.prepare import Prepared
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import (
@@ -32,7 +41,9 @@ from sightguard.storage.repositories import (
     JobRepository,
     NewAsset,
     OwnerRepository,
+    ScanReportRepository,
 )
+from tests import preparers
 from tests.conftest import PgUrls
 from tests.images import unique_png
 
@@ -40,8 +51,8 @@ LIMITS = Limits(wall_seconds=10.0)
 FAST = IngestSettings(poll_seconds=0.05, retry_base_seconds=0.0)
 
 
-def unavailable(data: bytes, limits: Limits) -> Normalized:
-    """A normaliser that always hits a transient error (module level: must pickle)."""
+def unavailable(data: bytes, limits: Limits) -> Prepared:
+    """A preparer that always hits a transient error (module level: must pickle)."""
     raise SightGuardError(ErrorCode.UNAVAILABLE, "storage down")
 
 
@@ -81,10 +92,10 @@ def make_worker(
     db: Database,
     blobs: AssetBlobs,
     settings: IngestSettings = FAST,
-    normalizer: Normalizer = normalize,
+    preparer: Preparer = preparers.clean,
     sandbox: Sandbox | None = None,
 ) -> IngestWorker:
-    return IngestWorker(db, blobs, sandbox or Sandbox(LIMITS), settings, normalizer)
+    return IngestWorker(db, blobs, sandbox or Sandbox(LIMITS), settings, preparer)
 
 
 def submit(app_db: Database, blobs: AssetBlobs, owner: str, data: bytes | None = None) -> str:
@@ -188,14 +199,14 @@ def test_transient_errors_back_off_then_reject(
 ) -> None:
     asset_id = submit(app_db, blobs, owner)
     slow = make_worker(
-        worker_db, blobs, IngestSettings(retry_base_seconds=60), normalizer=unavailable
+        worker_db, blobs, IngestSettings(retry_base_seconds=60), preparer=unavailable
     )
     assert slow.run_once()
     assert job_row(admin, asset_id) == ("queued", 1, "unavailable", True)  # scheduled ahead
     assert not slow.run_once()  # not due yet
     admin.execute("UPDATE ingest_jobs SET run_after = now() WHERE asset_id = %s", (asset_id,))
 
-    fast = make_worker(worker_db, blobs, normalizer=unavailable)
+    fast = make_worker(worker_db, blobs, preparer=unavailable)
     assert fast.run_once()  # attempt 2: retry
     record = asset(app_db, owner, asset_id)
     assert record is not None
@@ -270,6 +281,90 @@ def test_delete_during_processing_leaves_nothing_behind(
             store.get(asset_id)  # the PNG written mid-flight was removed by the worker
 
 
+# --- injection scan (M4) --------------------------------------------------------------------
+
+
+def test_clean_scan_makes_the_asset_ready_with_its_report(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    assert make_worker(worker_db, blobs).run_once()
+    with app_db.transaction() as conn:
+        report = ScanReportRepository(conn).get(owner, asset_id)
+    assert report is not None
+    assert (report.verdict, report.findings) == (Verdict.CLEAN, ())
+
+
+def test_suspicious_image_is_quarantined_stored_and_reported(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    assert make_worker(worker_db, blobs, preparer=preparers.suspicious).run_once()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("quarantined", INJECTION_SUSPECTED)
+    assert job_row(admin, asset_id) == ("done", 1, None, False)
+    assert ingest_audits(admin, asset_id) == ["quarantined"]
+    with app_db.transaction() as conn:
+        report = ScanReportRepository(conn).get(owner, asset_id)
+    assert report is not None
+    assert (report.verdict, report.findings) == (Verdict.QUARANTINED, (preparers.SUSPICIOUS,))
+    assert blobs.stored.get(asset_id)  # kept for review
+    with pytest.raises(SightGuardError):
+        blobs.incoming.get(asset_id)
+
+
+def crashing_scanner(data: bytes, limits: Limits) -> Prepared:
+    """Simulates the OCR engine dying (module level: must pickle)."""
+    raise MemoryError
+
+
+def test_a_failing_scanner_never_lets_an_asset_through(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)
+    worker = make_worker(worker_db, blobs, preparer=crashing_scanner)
+    while worker.run_once():
+        pass
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("rejected", PROCESSING_FAILED)  # fail closed
+    with app_db.transaction() as conn:
+        assert ScanReportRepository(conn).get(owner, asset_id) is None
+
+
+def test_ingest_log_has_the_risk_score_but_never_the_text(
+    app_db: Database,
+    worker_db: Database,
+    blobs: AssetBlobs,
+    owner: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    submit(app_db, blobs, owner)
+    with caplog.at_level("INFO"):
+        assert make_worker(worker_db, blobs, preparer=preparers.suspicious).run_once()
+    lines = [JsonFormatter().format(r) for r in caplog.records]
+    assert any('"risk_score": 0.9' in line for line in lines)
+    assert not any(preparers.SUSPICIOUS.excerpt in line for line in lines)
+
+
+def test_worker_refuses_to_start_without_verified_models(
+    pg: PgUrls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in {
+        "SIGHTGUARD_DATABASE_URL": pg.worker,
+        "SIGHTGUARD_BLOB_DIR": str(tmp_path),
+        "SIGHTGUARD_SCAN__CLASSIFIER": "deberta",
+        "SIGHTGUARD_SCAN__MODEL_DIR": str(tmp_path),  # empty: the pinned files are missing
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("sightguard.ingest.configure_logging", lambda: None)
+    monkeypatch.setattr("sightguard.ingest.signal.signal", lambda *_: None)  # keep pytest's
+    with pytest.raises(SystemExit) as exited:
+        main()
+    assert exited.value.code == 1
+
+
 # --- lifecycle ------------------------------------------------------------------------------
 
 
@@ -312,7 +407,7 @@ def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> No
         WorkerSettings(
             database_url=SecretStr("postgresql://x"),
             blob_dir=tmp_path,
-            limits=Limits(wall_seconds=30.0, queue_seconds=5.0),
+            limits=WorkerLimits(wall_seconds=30.0, queue_seconds=5.0),
             ingest=IngestSettings(lease_seconds=30),
         )
 
@@ -334,6 +429,8 @@ def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> No
         "DELETE FROM ingest_jobs",
         "INSERT INTO owners (id, name) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'evil')",
         "CREATE TABLE sneaky (id int)",
+        "UPDATE scan_reports SET verdict = 'clean'",  # reports are write-once
+        "DELETE FROM scan_reports",
     ],
 )
 def test_worker_role_is_least_privilege(worker_db: Database, statement: str) -> None:
