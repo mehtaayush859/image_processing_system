@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 from sightguard.config import WORKER_MEMORY_BYTES
+from sightguard.evals import images as attack_images
 from sightguard.imaging import Limits, decode_upload
 from sightguard.sandbox import Sandbox
 from sightguard.scan.model import Source, Verdict
@@ -20,7 +21,6 @@ from sightguard.scan.prepare import Prepared, build_scanner, prepare
 from sightguard.scan.scanner import Scanner
 from sightguard.scan.settings import ScanSettings
 from sightguard.search.settings import SearchSettings
-from sightguard.evals import images as attack_images
 from tests.images import decode
 
 SETTINGS = ScanSettings()

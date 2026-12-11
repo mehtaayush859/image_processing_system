@@ -16,6 +16,7 @@ import pytest
 from numpy.typing import NDArray
 
 from sightguard.config import WORKER_MEMORY_BYTES
+from sightguard.evals.images import plain_text
 from sightguard.imaging import Limits
 from sightguard.sandbox import Sandbox
 from sightguard.scan.classifier import DebertaClassifier, Encoding
@@ -24,7 +25,6 @@ from sightguard.scan.models import verify
 from sightguard.scan.prepare import prepare
 from sightguard.scan.settings import ScanSettings
 from sightguard.search.settings import SearchSettings
-from sightguard.evals.images import plain_text
 
 MODEL_DIR_ENV = "SIGHTGUARD_TEST_MODEL_DIR"
 
