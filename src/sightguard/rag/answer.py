@@ -55,21 +55,27 @@ def sanitize(text: str) -> str:
     return text.strip()[:MAX_ANSWER_CHARS]
 
 
-def check(raw: str, source_ids: frozenset[str]) -> CheckedAnswer:
-    """Sanitise, keep only citations of real sources, and fail closed without one."""
+def keep_known_citations(text: str, known: frozenset[str]) -> tuple[str, tuple[str, ...], int]:
+    """Remove ``[ID]`` citations not in ``known``: the text, the kept IDs (first mention
+    first) and how many were removed. Call on sanitised text only."""
     invalid = 0
 
     def keep_known(match: re.Match[str]) -> str:
         nonlocal invalid
-        if match.group(1) in source_ids:
+        if match.group(1) in known:
             return match.group(0)
         invalid += 1
         return ""
 
+    text = _CITATION.sub(keep_known, text).strip()
+    return text, tuple(dict.fromkeys(m.group(1) for m in _CITATION.finditer(text))), invalid
+
+
+def check(raw: str, source_ids: frozenset[str]) -> CheckedAnswer:
+    """Sanitise, keep only citations of real sources, and fail closed without one."""
     # Sanitise first, then validate: removing control characters can join junk into a
     # citation-shaped string, and only what is left after sanitising reaches the reader.
-    text = _CITATION.sub(keep_known, sanitize(raw)).strip()
-    citations = tuple(dict.fromkeys(m.group(1) for m in _CITATION.finditer(text)))
+    text, citations, invalid = keep_known_citations(sanitize(raw), source_ids)
     if not citations or text == NO_ANSWER:
         return not_found(invalid)
     return CheckedAnswer(text, citations, invalid, grounded=True)

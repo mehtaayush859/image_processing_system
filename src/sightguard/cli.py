@@ -7,6 +7,7 @@
     sightguard keys revoke 0123456789ab
     sightguard ask "when is the report due?"                            # RAG over REST (M6)
     sightguard ask                                                      # one question per line
+    sightguard agent "thumbnail my whiteboard" --output-dir out/        # tool-calling agent (M7)
 
 The API key is read from SIGHTGUARD_API_KEY, never from arguments (which leak into shell history
 and process listings). Database commands use SIGHTGUARD_ADMIN_DATABASE_URL: the admin role owns
@@ -18,21 +19,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import ssl
 import sys
-import urllib.error
-import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import grpc
 import psycopg
 
+from sightguard.agent.cli import AgentCliError, build_agent
+from sightguard.agent.cli import run as run_agent
 from sightguard.api.grpc.server import ERROR_CODE_KEY
 from sightguard.auth import Scope, generate_key
+from sightguard.client import DEFAULT_URL, ApiClient, ApiError
+from sightguard.errors import SightGuardError
 from sightguard.ids import is_ulid
-from sightguard.netutil import build_opener, is_loopback
 from sightguard.rag.answer import sanitize
 from sightguard.storage.migrate import MigrationError, migrate
 from sightguard.storage.repositories import (
@@ -46,9 +47,7 @@ from sightguard.v1 import image_service_pb2 as pb
 from sightguard.v1 import image_service_pb2_grpc as pb_grpc
 
 DEFAULT_TARGET = "localhost:50052"
-DEFAULT_URL = "http://127.0.0.1:8000"
 ASK_TIMEOUT_SECONDS = 180  # the server bounds generation itself; this only stops a hung socket
-MAX_REPLY_BYTES = 64 * 1024
 ADMIN_URL_ENV = "SIGHTGUARD_ADMIN_DATABASE_URL"
 _OP_HELP = "use flip:horizontal|vertical, rotate:DEG, grayscale or resize:WxH"
 _FLIP_AXES = {"horizontal": pb.Flip.AXIS_HORIZONTAL, "vertical": pb.Flip.AXIS_VERTICAL}
@@ -108,6 +107,15 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("question", nargs="?", help="omit to ask several, one per line")
     ask.add_argument("--url", default=os.environ.get("SIGHTGUARD_URL", DEFAULT_URL))
     ask.add_argument("--ca-cert", type=Path, help="trust this CA certificate (PEM) for https")
+
+    agent = sub.add_parser("agent", help="let a model use SightGuard tools for a task")
+    agent.add_argument("task", nargs="?", help="omit to give several, one per line")
+    agent.add_argument("--url", default=os.environ.get("SIGHTGUARD_URL", DEFAULT_URL))
+    agent.add_argument("--ca-cert", type=Path, help="trust this CA certificate (PEM) for https")
+    agent.add_argument(
+        "--output-dir", type=Path, help="where image tools save PNGs; without it they are off"
+    )
+    agent.add_argument("-v", "--verbose", action="store_true", help="log every tool call")
 
     db = sub.add_parser("db", help="database administration").add_subparsers(
         dest="action", required=True
@@ -180,52 +188,6 @@ class _CliError(Exception):
     """A message for the user; printed without a traceback."""
 
 
-def _api_base(url: str) -> str:
-    """The API's base URL. Plain http only to loopback: the API key would travel in clear."""
-    parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
-        raise _CliError(f"--url must be an http(s) URL, got {url!r}")
-    if parts.scheme == "http" and not is_loopback(parts.hostname):
-        raise _CliError("--url must use https unless the host is loopback")
-    return url.rstrip("/")
-
-
-def _post_json(
-    opener: urllib.request.OpenerDirector, url: str, key: str, body: dict[str, str]
-) -> dict[str, object]:
-    """POST JSON with the API key; the reply, or ``_CliError`` with the server's error code."""
-    request = urllib.request.Request(  # noqa: S310  (scheme checked in _api_base)
-        url,
-        data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with opener.open(request, timeout=ASK_TIMEOUT_SECONDS) as response:
-            raw: bytes = response.read(MAX_REPLY_BYTES)
-    except urllib.error.HTTPError as err:
-        with err:
-            raw = err.read(MAX_REPLY_BYTES)
-        raise _CliError(_error_text(raw, err.code)) from err
-    except (OSError, ValueError) as err:  # refused, timed out, TLS failure, bad URL
-        raise _CliError(f"cannot reach {url}: {err}") from err
-    try:
-        reply = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
-        raise _CliError("the server sent a malformed reply") from err
-    if not isinstance(reply, dict):
-        raise _CliError("the server sent a malformed reply")
-    return reply
-
-
-def _error_text(raw: bytes, status: int) -> str:
-    try:
-        error = json.loads(raw)["error"]
-        return sanitize(f"{error['code']}: {error['message']}")
-    except UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError:
-        return f"HTTP {status}"
-
-
 def _print_answer(reply: dict[str, object]) -> None:
     """Plain text only. The server already sanitised the answer; this repeats it, so a
     compromised or impersonated server still cannot drive the terminal (SR-24)."""
@@ -238,15 +200,21 @@ def _print_answer(reply: dict[str, object]) -> None:
             print("Sources: " + ", ".join(valid))
 
 
-def _ask(args: argparse.Namespace) -> int:
+def _client(args: argparse.Namespace, scope: str) -> ApiClient:
+    """An API client for ``--url`` with the key from the environment."""
     key = os.environ.get("SIGHTGUARD_API_KEY")
     if not key:
-        return _fail("set SIGHTGUARD_API_KEY (a key with the 'ask' scope)")
-    url = _api_base(args.url) + "/v1/ask"
-    tls = ssl.create_default_context(cafile=str(args.ca_cert)) if args.ca_cert else None
-    opener = build_opener(tls)
+        raise _CliError(f"set SIGHTGUARD_API_KEY (a key with the {scope} scope)")
+    try:
+        return ApiClient(args.url, key, ca_cert=args.ca_cert, timeout=ASK_TIMEOUT_SECONDS)
+    except ValueError as err:
+        raise _CliError(str(err)) from err
+
+
+def _ask(args: argparse.Namespace) -> int:
+    client = _client(args, "'ask'")
     if args.question is not None:
-        _print_answer(_post_json(opener, url, key, {"question": args.question}))
+        _print_answer(client.post_json("/v1/ask", {"question": args.question}))
         return 0
     while True:  # each question is answered on its own: no conversation memory
         try:
@@ -256,9 +224,19 @@ def _ask(args: argparse.Namespace) -> int:
         if not question:
             return 0
         try:
-            _print_answer(_post_json(opener, url, key, {"question": question}))
-        except _CliError as err:
+            _print_answer(client.post_json("/v1/ask", {"question": question}))
+        except ApiError as err:
             print(f"error: {err}", file=sys.stderr)
+
+
+def _agent(args: argparse.Namespace) -> int:
+    key = os.environ.get("SIGHTGUARD_API_KEY")
+    if not key:
+        raise _CliError(
+            "set SIGHTGUARD_API_KEY (the agent's own key, e.g. scopes search, assets:read)"
+        )
+    agent = build_agent(args.url, args.ca_cert, args.output_dir, key)
+    return run_agent(agent, args.task, args.verbose)
 
 
 def _admin_connect() -> psycopg.Connection:
@@ -332,17 +310,15 @@ def _db_migrate() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    handlers: dict[tuple[str, str | None], Callable[[argparse.Namespace], int]] = {
+        ("transform", None): _transform,
+        ("ask", None): _ask,
+        ("agent", None): _agent,
+        ("keys", "create"): _keys_create,
+        ("keys", "revoke"): _keys_revoke,
+        ("db", "migrate"): lambda _: _db_migrate(),
+    }
     try:
-        match (args.command, getattr(args, "action", None)):
-            case ("transform", _):
-                return _transform(args)
-            case ("ask", _):
-                return _ask(args)
-            case ("keys", "create"):
-                return _keys_create(args)
-            case ("keys", "revoke"):
-                return _keys_revoke(args)
-            case _:
-                return _db_migrate()
-    except _CliError as err:
+        return handlers[args.command, getattr(args, "action", None)](args)
+    except (_CliError, AgentCliError, ApiError, SightGuardError) as err:
         return _fail(str(err))
