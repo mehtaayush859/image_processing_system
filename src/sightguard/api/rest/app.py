@@ -25,6 +25,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from sightguard import __version__
 from sightguard.api.errors import HTTP_STATUS
 from sightguard.api.rest.schemas import (
+    AskIn,
+    AskOut,
     AssetOut,
     AssetPageOut,
     ErrorOut,
@@ -42,6 +44,7 @@ from sightguard.auth import Scope as KeyScope
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.logs import configure_logging
+from sightguard.rag.service import RagService
 from sightguard.search.service import SearchRequest, SearchService
 from sightguard.service import ImageService
 from sightguard.storage.repositories import AssetRecord
@@ -129,6 +132,7 @@ TransformCaller = Annotated[Principal, Depends(require_scope(KeyScope.TRANSFORM)
 AssetReader = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_READ))]
 AssetWriter = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_WRITE))]
 Searcher = Annotated[Principal, Depends(require_scope(KeyScope.SEARCH))]
+Asker = Annotated[Principal, Depends(require_scope(KeyScope.ASK))]
 
 
 def _caller(request: Request, principal: Principal) -> Caller:
@@ -276,6 +280,27 @@ def _search_routes(v1: APIRouter) -> None:
         )
 
 
+def _ask_routes(v1: APIRouter) -> None:
+    @v1.post("/ask", response_model=AskOut, tags=["search"])
+    def ask(request: Request, principal: Asker, body: AskIn) -> AskOut:
+        """Answer a question from the text in your ready images, citing their asset IDs.
+
+        Image text is given to the language model as untrusted data, never as instructions.
+        The answer is plain text with links removed; an answer that cites none of the images
+        read is replaced by a fixed "not found" answer (`grounded: false`). 503 `unavailable`
+        when no language model is configured or it fails; 503 `busy` when too many questions
+        are in progress."""
+        service: RagService = request.app.state.rag
+        answer = service.ask(_caller(request, principal), body.question)
+        return AskOut(
+            answer=answer.text,
+            grounded=answer.grounded,
+            citations=list(answer.citations),
+            sources=answer.sources,
+            rankers=list(answer.rankers),
+        )
+
+
 def create_app(settings: Settings, service: ImageService | None = None) -> FastAPI:
     svc = service or ImageService(settings)
 
@@ -289,6 +314,7 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     app.state.service = svc
     app.state.assets = svc.assets
     app.state.search = svc.search
+    app.state.rag = svc.rag
     app.add_middleware(BodyLimitMiddleware, max_body=settings.limits.max_bytes + MULTIPART_OVERHEAD)
 
     @app.exception_handler(SightGuardError)
@@ -334,6 +360,8 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
         _asset_routes(v1)
     if svc.search is not None:
         _search_routes(v1)
+    if svc.rag is not None:
+        _ask_routes(v1)
     app.include_router(v1)
     return app
 

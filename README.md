@@ -17,6 +17,7 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 - [Getting started](#getting-started)
 - [Usage](#usage)
 - [Configuration](#configuration)
+- [Production checklist](#production-checklist)
 - [API reference](#api-reference)
 - [Project layout](#project-layout)
 - [Development](#development)
@@ -32,7 +33,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M3 | Asynchronous ingestion: Postgres job queue, worker, idempotent uploads, metadata allowlist | Complete |
 | M4 | Pre-flight prompt-injection scanner: multi-resolution OCR, rules, optional classifier, quarantine | Complete |
 | M5 | Hybrid search: CLIP image embeddings (ONNX, in the sandbox, clean images only) and OCR keyword search, fused with RRF | Complete |
-| M6 to M12 | RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
+| M6 | RAG chat: `POST /v1/ask` and `sightguard ask` answer from your images' OCR text with a local LLM (Ollama), spotlighted context and validated citations | Complete |
+| M7 to M12 | Agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -67,6 +69,10 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   OCR text) and, with the optional CLIP model, by what they show; or by `similar_to` one of your images. Rankings
   are fused with reciprocal rank fusion in one owner-scoped SQL statement. Only clean, `ready` images are ever
   embedded or returned; vectors and OCR text never leave the database.
+- **RAG chat:** `POST /v1/ask` (and `sightguard ask`) answers a question from the OCR text of your clean images,
+  using a local model through Ollama (off by default). Image text is fenced and escaped as untrusted data, the
+  answer is reduced to plain text with links removed, and it must cite the images it used: an answer whose
+  citations are missing or invented becomes "not found". Questions and answers are never logged.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations and `sightguard keys create|revoke` and `sightguard db migrate`
   for administration.
@@ -120,6 +126,7 @@ The service applies defence in depth to untrusted file parsing. Each layer assum
 | Logging | Single-line JSON with escaped control characters | Log injection and forgery |
 | Injection scan | OCR at native and model-input sizes, metadata text, rules and optional classifier; fail closed; database trigger allows `ready` only with a clean report | Prompt injection through image text, image-scaling attacks, metadata injection |
 | Search isolation | Every ranker filters by owner and `ready` before ranking; index rows only for assets with a clean report (trigger), written only by the worker; vectors never returned; queries never logged | Cross-tenant retrieval, searching quarantined content, embedding exfiltration, query data in logs |
+| RAG output and input | Retrieval reuses the owner- and `ready`-filtered search; image text wrapped in escaped `<untrusted_data>` blocks under a fixed system policy; answers stripped of control/bidi characters, markdown images, links and URLs; citations must name sources actually given, else fail closed; one bounded LLM call, no tools; concurrency cap, output and context budgets, DB transaction closed before the model call; LLM client ignores proxies, refuses redirects, caps the reply, plain http only to loopback | Indirect prompt injection, data exfiltration via rendered links, hallucinated or forged citations, terminal escape injection, unbounded LLM consumption |
 | Model supply chain | Every model file pinned by SHA-256 and verified at worker and API start-up; no downloads at runtime | Tampered or swapped models |
 
 **API key design:**
@@ -215,6 +222,16 @@ CLIP (`uv run python scripts/fetch_models.py --model clip models/`), `uv sync --
 set `SIGHTGUARD_SEARCH__EMBEDDER=clip` and `SIGHTGUARD_SEARCH__MODEL_DIR=models` for both the worker and the API.
 Images ingested before the embedder was enabled have no vector (no backfill yet).
 
+Ask (RAG): install [Ollama](https://ollama.com), `ollama pull qwen3:4b` (about 2.5 GB), start the API with
+`SIGHTGUARD_LLM__PROVIDER=ollama`, and create a key with `--scope ask`. Without a provider `/v1/ask` returns
+`503 unavailable`; everything else works as before.
+
+```bash
+uv run sightguard keys create --db --owner alice --scope ask --scope assets:write
+SIGHTGUARD_API_KEY=<key> uv run sightguard ask "when is the quarterly report due?"
+SIGHTGUARD_API_KEY=<key> uv run sightguard ask            # one question per line; empty line quits
+```
+
 ## Usage
 
 ### gRPC server and CLI
@@ -302,7 +319,54 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_SEARCH__EMBEDDER` / `__MODEL_DIR` | `none` / unset | Worker and API: `clip` enables image embeddings and vector search (needs the model directory) |
 | `SIGHTGUARD_SEARCH__CANDIDATES` / `__RRF_K` | `100` / `60` | Candidates per ranker before fusion; RRF constant |
 | `SIGHTGUARD_SEARCH__STATEMENT_TIMEOUT_MS` | `2000` | Per-search database time budget (503 `busy` when exceeded) |
+| `SIGHTGUARD_LLM__PROVIDER` / `__MODEL` | `none` / `qwen3:4b` | API: `ollama` enables `POST /v1/ask` with this model |
+| `SIGHTGUARD_LLM__BASE_URL` | `http://127.0.0.1:11434` | Ollama URL; plain http only to a loopback host |
+| `SIGHTGUARD_LLM__TIMEOUT_SECONDS` / `__MAX_OUTPUT_TOKENS` / `__CONTEXT_TOKENS` | `60` / `512` / `8192` | Per-call budgets |
+| `SIGHTGUARD_RAG__TOP_K` / `__MAX_SOURCE_CHARS` / `__MAX_CONTEXT_CHARS` | `5` / `1500` / `6000` | Images retrieved and how much of their text reaches the model |
+| `SIGHTGUARD_RAG__MAX_CONCURRENT` | `2` | Questions answered at once per API process (503 `busy` beyond) |
 | `SIGHTGUARD_ADMIN_DATABASE_URL` | unset | CLI only: `db migrate`, `keys create --db`, `keys revoke` |
+
+## Production checklist
+
+SightGuard is not yet production-ready (Kubernetes, observability and a shared rate-limit store arrive in M9 and M10).
+Before deploying, work through this list.
+
+**Secrets and keys**
+- Load `SIGHTGUARD_API_KEY_PEPPER` and the three database passwords from a secret manager, never from a file baked into
+  an image. Rotating the pepper invalidates every key, so plan rotations.
+- Issue database keys with the fewest scopes and an expiry (`--expires-days`); give `ask` only to callers that need it.
+
+**Network and TLS**
+- Serve REST and gRPC over TLS (`SIGHTGUARD_TLS_*`), or behind a TLS-terminating proxy with
+  `SIGHTGUARD_ALLOW_INSECURE_BIND=true` and no other route to the container.
+- Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
+  API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
+- Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.
+- Set proxy and load-balancer timeouts above the LLM timeout (60 s by default) for `/v1/ask`.
+
+**Database**
+- Run `sightguard db migrate` as a one-off job with the admin URL; servers use `sightguard_app`, workers
+  `sightguard_worker`, and the admin credentials never reach them.
+- Back up Postgres (assets metadata, audit log, search index) together with the blob directory.
+
+**Capacity and abuse limits**
+- Rate limits and the `/v1/ask` concurrency cap are per process: total LLM load is
+  processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica until the shared
+  limiter (M10).
+- Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
+
+**Models**
+- Fetch scanner and CLIP models at build time with `scripts/fetch_models.py` (SHA-256 verified); there are no runtime
+  downloads.
+- Pin the LLM: record the model digest from `ollama list` and check it on deploy, because a tag such as `qwen3:4b` can
+  be re-pushed. Evaluate answer quality, citation rate and latency with the chosen model before enabling `/v1/ask`.
+- A hosted LLM sends image text to a third party: keep the default local provider unless that is acceptable.
+
+**Operations**
+- Ship the JSON logs and alert on `llm_error`, `rag_busy`, quarantine rate and worker failures. Logs never contain
+  questions, answers or image text; keep it that way in any log pipeline.
+- Keep CI gating on tests, pip-audit, gitleaks, Semgrep and Trivy, and rebuild images for OS security updates.
+- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no retention jobs.
 
 ## API reference
 
@@ -344,6 +408,7 @@ Asset routes exist only in storage mode. Another owner's asset is indistinguisha
 | `GET /v1/assets/{id}/scan` | `assets:read` | Injection scan report: risk score, verdict, findings (excerpts are untrusted text); 409 until scanned |
 | `DELETE /v1/assets/{id}` | `assets:write` | 204 |
 | `POST /v1/search` (JSON) | `search` | `query` (1-200 chars) or `similar_to` (asset ID); `limit` 1-50, `created_after`/`created_before` (with timezone), `max_risk`. Ready assets, best first, with RRF `score`, `vector_rank`, `keyword_rank` and the `rankers` that ran; 409 if `similar_to` has no embedding |
+| `POST /v1/ask` (JSON) | `ask` | `question` (1-500 chars). Returns `answer` (plain text), `grounded`, `citations` (asset IDs the answer cites), `sources` (images given to the model) and `rankers`; 503 `unavailable` without a model, `busy` at the concurrency cap |
 
 ### gRPC
 
@@ -377,7 +442,7 @@ and a `sightguard-error-code` trailing-metadata entry that contains the same cod
 | `not_ready` | 409 | `FAILED_PRECONDITION` | Asset still processing, or rejected |
 | `rate_limited` | 429 | `RESOURCE_EXHAUSTED` | Rate limit hit; `Retry-After` header / `retry-after` trailer |
 | `busy` | 503 | `UNAVAILABLE` | All sandbox slots in use; retry later |
-| `unavailable` | 503 | `UNAVAILABLE` | Database or blob storage unreachable |
+| `unavailable` | 503 | `UNAVAILABLE` | Database, blob storage or language model unreachable (or no model configured) |
 | `internal` | 500 | `INTERNAL` | Unexpected server error |
 
 ## Project layout
@@ -394,6 +459,9 @@ src/sightguard/
   ingest.py                   ingest worker: claim, scan + normalise in the sandbox, mark ready/quarantined/rejected
   scan/                       injection scanner: views, OCR (RapidOCR), rules, optional classifier, model pins
   search/                     CLIP embedders (ONNX), search settings, search service
+  llm/                        LLM provider port and the Ollama adapter (stdlib HTTP, no proxies or redirects)
+  rag/                        RAG: spotlighted prompt, answer sanitiser and citation check, ask service
+  netutil.py                  loopback check and the hardened HTTP opener
   storage/                    Postgres pool, migrations (SQL), repositories, hybrid search SQL, local blob store
   ratelimit.py                token-bucket rate limiter
   ids.py                      ULID generation and validation
@@ -408,6 +476,8 @@ tests/
   api/                        REST/gRPC contract suite, attack regressions, CLI tests
   scan/                       rules, views, scanner scoring, real-OCR attack images (AB9-AB11), model pins
   search/                     CLIP preprocessing and embedders (fake sessions; real model when available)
+  llm/                        Ollama adapter against a local fake server (wire format, failure modes)
+  rag/                        prompt construction, escaping, sanitiser and citation validation
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
@@ -456,7 +526,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M6 | Retrieval-augmented chat over the image library |
 | M7 | Tool-calling agent and MCP server with least-privilege tools |
 | M8 | Evaluation harness for retrieval, injection detection and agent behaviour |
 | M9 | Observability with OpenTelemetry, Prometheus and Grafana |

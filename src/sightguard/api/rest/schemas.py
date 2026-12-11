@@ -173,3 +173,18 @@ class SearchHitOut(BaseModel):
 class SearchOut(BaseModel):
     items: list[SearchHitOut]
     rankers: list[str] = Field(description="Rankers that ran: vector, keyword")
+
+
+class AskIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    question: str = Field(
+        min_length=1, max_length=500, description="A question about what your images say"
+    )
+
+
+class AskOut(BaseModel):
+    answer: str = Field(description="Plain text. Never contains links; render it as text only")
+    grounded: bool = Field(description="False: nothing in your images answered the question")
+    citations: list[str] = Field(description="IDs of your assets the answer is based on")
+    sources: int = Field(description="How many of your images were read to answer")
+    rankers: list[str] = Field(description="Retrieval rankers that ran: vector, keyword")

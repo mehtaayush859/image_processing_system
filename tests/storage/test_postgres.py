@@ -180,6 +180,12 @@ def test_audit_insert_round_trip(app_db: Database, admin: psycopg.Connection) ->
 # --- keys -----------------------------------------------------------------------------------
 
 
+def test_every_scope_in_code_is_allowed_by_the_database(admin: psycopg.Connection) -> None:
+    """The api_keys CHECK lists the scopes; a scope added in code needs a migration too."""
+    _, record = generate_key(PEPPER, set(Scope), owner_id=new_owner(admin))
+    KeyRepository(admin).insert(record)
+
+
 def test_key_insert_find_revoke(app_db: Database, admin: psycopg.Connection) -> None:
     owner = new_owner(admin)
     _, record = generate_key(PEPPER, {Scope.ASSETS_READ, Scope.TRANSFORM}, owner_id=owner)
@@ -350,7 +356,7 @@ def test_migration_0002_backfills_m2_assets(
                 (new_ulid(), owner, "b" * 64),
             )
             monkeypatch.undo()
-            assert migrate(conn) == [2, 3, 4]
+            assert migrate(conn) == [m.version for m in load_migrations()[1:]]
             row = conn.execute("SELECT status, status_reason FROM assets").fetchone()
         assert row == ("ready", None)
     finally:

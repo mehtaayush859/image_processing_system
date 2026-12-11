@@ -48,6 +48,7 @@ class SearchRequest:
     created_after: datetime | None = None
     created_before: datetime | None = None
     max_risk: float | None = None
+    match_any: bool = False  # keywords match any word of the query (RAG questions), not all
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,13 +104,13 @@ class SearchService:
         owner = caller.principal.require_owner(Scope.SEARCH)
         _validate(request)
         started = time.perf_counter()
-        vector = self._embed(request.query)
+        vector = self.embed(request.query)
         rankers = (VECTOR, KEYWORD) if vector is not None else (KEYWORD,)
         if request.similar_to is not None:
             rankers = (VECTOR,)
         source = audit_id(request.similar_to) if request.similar_to else None
         with self._assets.audited(caller, "asset.search", owner, source) as conn:
-            hits = self._search(conn, owner, request, vector)
+            hits = self.rank(conn, owner, request, vector)
         log_event(
             "search",
             key_id=caller.principal.key_id,
@@ -119,23 +120,28 @@ class SearchService:
         )
         return SearchResults(hits, rankers)
 
-    def _embed(self, query: str | None) -> Embedding | None:
+    def embed(self, query: str | None) -> Embedding | None:
+        """The query's vector, or None without a query or an embedder. Call it before opening a
+        transaction: inference must not hold a pooled connection."""
         if query is None or self._embedder is None:
             return None
         return self._embedder.embed_text(query)
 
-    def _search(
+    def rank(
         self,
         conn: psycopg.Connection,
         owner: str,
         request: SearchRequest,
         vector: Embedding | None,
     ) -> list[SearchHit]:
+        """Rank inside the caller's transaction (``search`` and RAG). ``request`` must already be
+        validated by the caller; ``owner`` comes from an authorised principal."""
         model = None
         if request.similar_to is not None:
             model = self._source_model(conn, owner, request.similar_to)
         query = SearchQuery(
             text=request.query,
+            match_any=request.match_any,
             vector=vector,
             similar_to=request.similar_to,
             model=model,

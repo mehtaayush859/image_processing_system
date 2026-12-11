@@ -9,6 +9,7 @@ parameters and never come back out (SR-31). The SQL is composed only from static
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, fields
 from datetime import datetime
 
@@ -18,6 +19,8 @@ from psycopg import sql
 from sightguard.search.embedder import Embedding
 from sightguard.storage.repositories import AssetRecord
 
+MAX_ANY_TERMS = 32  # bounds the tsquery built from a natural-language question
+_WORD = re.compile(r"\w+")
 _ASSET_COLUMNS = sql.SQL(", ").join(sql.Identifier("a", f.name) for f in fields(AssetRecord))
 _N_ASSET_COLUMNS = len(fields(AssetRecord))
 
@@ -83,6 +86,7 @@ class SearchQuery:
     """
 
     text: str | None = None  # keyword ranking, web-search syntax
+    match_any: bool = False  # keywords: rank rows with any word of ``text``, not all of them
     vector: Embedding | None = None  # vector ranking from an embedded query
     similar_to: str | None = None  # vector ranking from one of the owner's assets
     model: str | None = None  # required with similar_to (with vector it is vector.model)
@@ -99,6 +103,16 @@ class SearchHit:
     score: float
     vector_rank: int | None  # 1-based; None if this ranker did not find it
     keyword_rank: int | None
+
+
+def any_terms(text: str) -> str:
+    """``text`` as a web-search query matching *any* of its words (at most ``MAX_ANY_TERMS``).
+
+    ``websearch_to_tsquery`` ANDs plain words, so a question like "when is the report due"
+    would only match images containing every word. Only word characters survive, so the result
+    holds no quotes or operators except our ``or``; stop words are dropped by Postgres.
+    """
+    return " or ".join(_WORD.findall(text)[:MAX_ANY_TERMS])
 
 
 def _vector_literal(embedding: Embedding) -> str:
@@ -137,6 +151,19 @@ class SearchIndexRepository:
         ).fetchone()
         return None if row is None else row[0]
 
+    def ocr_texts(self, owner_id: str, asset_ids: list[str]) -> dict[str, str]:
+        """The indexed OCR text of the owner's ready assets among ``asset_ids`` (for RAG).
+
+        Untrusted text from the images: callers must wrap it as data, never log it (SR-20/40).
+        """
+        rows = self._conn.execute(
+            "SELECT s.asset_id, s.ocr_text FROM search_index AS s "
+            "JOIN assets AS a ON a.id = s.asset_id AND a.owner_id = s.owner_id "
+            "WHERE s.owner_id = %s AND s.asset_id = ANY(%s) AND a.status = 'ready'",
+            (owner_id, asset_ids),
+        ).fetchall()
+        return dict(rows)
+
     def search(self, owner_id: str, query: SearchQuery) -> list[SearchHit]:
         """Hybrid search over the owner's ready assets, best first (one statement)."""
         if query.vector is not None and query.similar_to is not None:
@@ -165,7 +192,7 @@ class SearchIndexRepository:
         )
         params = {
             "owner": owner_id,
-            "text": query.text,
+            "text": any_terms(query.text) if query.text and query.match_any else query.text,
             "vector": _vector_literal(query.vector) if query.vector else None,
             "similar_to": query.similar_to,
             "model": model,
