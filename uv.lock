@@ -1801,6 +1801,9 @@ dependencies = [
 classifier = [
     { name = "tokenizers" },
 ]
+search = [
+    { name = "tokenizers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1835,9 +1838,10 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "rapidocr", specifier = ">=3.10.1" },
     { name = "tokenizers", marker = "extra == 'classifier'", specifier = ">=0.23.3" },
+    { name = "tokenizers", marker = "extra == 'search'", specifier = ">=0.23.3" },
     { name = "uvicorn", specifier = ">=0.55.0" },
 ]
-provides-extras = ["classifier"]
+provides-extras = ["classifier", "search"]
 
 [package.metadata.requires-dev]
 dev = [

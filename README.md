@@ -31,7 +31,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M2 | Postgres and pgvector storage, audit log, key revocation, rate limiting | Complete |
 | M3 | Asynchronous ingestion: Postgres job queue, worker, idempotent uploads, metadata allowlist | Complete |
 | M4 | Pre-flight prompt-injection scanner: multi-resolution OCR, rules, optional classifier, quarantine | Complete |
-| M5 to M12 | Embeddings and search, RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
+| M5 | Hybrid search: CLIP image embeddings (ONNX, in the sandbox, clean images only) and OCR keyword search, fused with RRF | Complete |
+| M6 to M12 | RAG, agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -62,6 +63,10 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   after downscaling), scans metadata text too, and scores it with rules plus an optional local classifier
   (ProtectAI deberta-v3 v2). Suspicious images become `quarantined`: stored for review, never served.
   `GET /v1/assets/{id}/scan` explains the verdict. Offline: all models are local and pinned by SHA-256.
+- **Hybrid search:** `POST /v1/search` finds your images by the words in them (Postgres full-text search on the
+  OCR text) and, with the optional CLIP model, by what they show; or by `similar_to` one of your images. Rankings
+  are fused with reciprocal rank fusion in one owner-scoped SQL statement. Only clean, `ready` images are ever
+  embedded or returned; vectors and OCR text never leave the database.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations and `sightguard keys create|revoke` and `sightguard db migrate`
   for administration.
@@ -114,7 +119,8 @@ The service applies defence in depth to untrusted file parsing. Each layer assum
 | Abuse | Per-IP and per-key token buckets; 429 with `Retry-After` | Key brute force, resource exhaustion |
 | Logging | Single-line JSON with escaped control characters | Log injection and forgery |
 | Injection scan | OCR at native and model-input sizes, metadata text, rules and optional classifier; fail closed; database trigger allows `ready` only with a clean report | Prompt injection through image text, image-scaling attacks, metadata injection |
-| Model supply chain | Every model file pinned by SHA-256 and verified at worker start-up; no downloads at runtime | Tampered or swapped models |
+| Search isolation | Every ranker filters by owner and `ready` before ranking; index rows only for assets with a clean report (trigger), written only by the worker; vectors never returned; queries never logged | Cross-tenant retrieval, searching quarantined content, embedding exfiltration, query data in logs |
+| Model supply chain | Every model file pinned by SHA-256 and verified at worker and API start-up; no downloads at runtime | Tampered or swapped models |
 
 **API key design:**
 - Keys have the form `sg_<12-hex id>_<43-char secret>`, and the secret carries 256 bits of entropy.
@@ -200,9 +206,14 @@ and only insert audit rows; a trigger also blocks changes to the audit log for e
 `sightguard_worker`, which can update only an asset's status and derived fields (never its owner or hash), insert
 (never change) scan reports, and cannot read keys or the audit log.
 
-Optional classifier: `uv sync --extra classifier`, `uv run python scripts/fetch_models.py models/` (738 MB, pinned
+Optional classifier: `uv sync --extra classifier`, `uv run python scripts/fetch_models.py --model deberta models/` (738 MB, pinned
 revision, SHA-256 verified), then start the worker with `SIGHTGUARD_SCAN__CLASSIFIER=deberta` and
 `SIGHTGUARD_SCAN__MODEL_DIR=models`. Without it the scanner runs OCR and rules only.
+
+Search: keys need the `search` scope. By default search is keyword-only (OCR text). For image similarity, fetch
+CLIP (`uv run python scripts/fetch_models.py --model clip models/`), `uv sync --extra search` for the API, and
+set `SIGHTGUARD_SEARCH__EMBEDDER=clip` and `SIGHTGUARD_SEARCH__MODEL_DIR=models` for both the worker and the API.
+Images ingested before the embedder was enabled have no vector (no backfill yet).
 
 ## Usage
 
@@ -288,6 +299,9 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_SCAN__THRESHOLD` | `0.5` | Worker: risk score at or above which an asset is quarantined |
 | `SIGHTGUARD_SCAN__CLASSIFIER` / `__MODEL_DIR` | `none` / unset | Worker: `deberta` enables the optional classifier (needs the model directory) |
 | `SIGHTGUARD_SCAN__VIEW_SIZES` / `__RESAMPLERS` | `[224,336,768,1024]` / `["nearest","bicubic"]` | Worker: downscaled views OCR'd besides the native image |
+| `SIGHTGUARD_SEARCH__EMBEDDER` / `__MODEL_DIR` | `none` / unset | Worker and API: `clip` enables image embeddings and vector search (needs the model directory) |
+| `SIGHTGUARD_SEARCH__CANDIDATES` / `__RRF_K` | `100` / `60` | Candidates per ranker before fusion; RRF constant |
+| `SIGHTGUARD_SEARCH__STATEMENT_TIMEOUT_MS` | `2000` | Per-search database time budget (503 `busy` when exceeded) |
 | `SIGHTGUARD_ADMIN_DATABASE_URL` | unset | CLI only: `db migrate`, `keys create --db`, `keys revoke` |
 
 ## API reference
@@ -329,6 +343,7 @@ Asset routes exist only in storage mode. Another owner's asset is indistinguisha
 | `GET /v1/assets/{id}/content` | `assets:read` | The metadata-free PNG, as an attachment with `nosniff`; 409 unless `ready` |
 | `GET /v1/assets/{id}/scan` | `assets:read` | Injection scan report: risk score, verdict, findings (excerpts are untrusted text); 409 until scanned |
 | `DELETE /v1/assets/{id}` | `assets:write` | 204 |
+| `POST /v1/search` (JSON) | `search` | `query` (1-200 chars) or `similar_to` (asset ID); `limit` 1-50, `created_after`/`created_before` (with timezone), `max_risk`. Ready assets, best first, with RRF `score`, `vector_rank`, `keyword_rank` and the `rankers` that ran; 409 if `similar_to` has no embedding |
 
 ### gRPC
 
@@ -378,7 +393,8 @@ src/sightguard/
   assets.py                   owner-scoped asset operations with audit events (upload = enqueue)
   ingest.py                   ingest worker: claim, scan + normalise in the sandbox, mark ready/quarantined/rejected
   scan/                       injection scanner: views, OCR (RapidOCR), rules, optional classifier, model pins
-  storage/                    Postgres pool, migrations (SQL), repositories, local blob store
+  search/                     CLIP embedders (ONNX), search settings, search service
+  storage/                    Postgres pool, migrations (SQL), repositories, hybrid search SQL, local blob store
   ratelimit.py                token-bucket rate limiter
   ids.py                      ULID generation and validation
   logs.py                     JSON log formatting
@@ -391,13 +407,14 @@ tests/
   imaging/                    operation correctness, limits, format gate, property-based tests
   api/                        REST/gRPC contract suite, attack regressions, CLI tests
   scan/                       rules, views, scanner scoring, real-OCR attack images (AB9-AB11), model pins
+  search/                     CLIP preprocessing and embedders (fake sessions; real model when available)
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
 compose.yaml                  local Postgres + pgvector (loopback only)
 deploy/postgres/initdb/       creates the least-privilege app role
 scripts/gen_proto.py          protobuf and typed stub generation
-scripts/fetch_models.py       downloads the optional classifier at a pinned revision, verifies SHA-256
+scripts/fetch_models.py       downloads optional models (classifier, CLIP) at pinned revisions, verifies SHA-256
 Dockerfile                    multi-stage, digest-pinned, non-root runtime image
 .github/workflows/ci.yml      lint, type check, tests, dependency audit, secret scan, SAST, image scan
 ```
@@ -439,8 +456,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M4 | Prompt-injection scanner: OCR at the resolutions multimodal models actually see, plus a local classifier |
-| M5 | Image and text embeddings (CLIP, ONNX) with hybrid search |
 | M6 | Retrieval-augmented chat over the image library |
 | M7 | Tool-calling agent and MCP server with least-privilege tools |
 | M8 | Evaluation harness for retrieval, injection detection and agent behaviour |

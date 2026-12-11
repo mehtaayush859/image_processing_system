@@ -7,7 +7,7 @@ import secrets
 import struct
 import zlib
 
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 WHITE = (255, 255, 255)
 
@@ -73,3 +73,13 @@ def unique_png() -> bytes:
     img.putpixel((39, 19), tuple(secrets.token_bytes(3)))
     img.putpixel((38, 19), tuple(secrets.token_bytes(3)))
     return encode(img)
+
+
+def text_png(colour: tuple[int, int, int], text: str = "") -> bytes:
+    """A unique PNG of one colour whose tEXt chunk stands in for OCR text (``preparers.clean``)."""
+    img = Image.new("RGB", (40, 20), colour)
+    img.putpixel((39, 19), tuple(secrets.token_bytes(3)))  # unique bytes, same mean colour
+    info = PngImagePlugin.PngInfo()
+    if text:
+        info.add_text("ocr", text)
+    return encode(img, pnginfo=info)

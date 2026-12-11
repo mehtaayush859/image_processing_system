@@ -1,23 +1,36 @@
-"""Fast, deterministic stand-ins for ``sightguard.scan.prepare.prepare`` (no OCR).
+"""Fast, deterministic stand-ins for ``sightguard.scan.prepare.prepare`` (no OCR, no CLIP).
 
 Module level so they pickle into the sandbox child. Worker and API tests use them; the real
-scanner is exercised in ``tests/scan``.
+scanner is exercised in ``tests/scan`` and real CLIP in ``tests/search``. ``clean`` plays OCR by
+reading the image's PNG text chunks (see ``tests.images.text_png``) and embeds with the fake
+colour embedder, so search can be tested end to end offline.
 """
 
 from __future__ import annotations
 
-from sightguard.imaging import Limits, normalize
+from sightguard.imaging import Limits, decode_upload, normalize, normalize_decoded
 from sightguard.scan.model import Finding, ScanReport, Source, Verdict
 from sightguard.scan.prepare import Prepared
+from tests.embedders import ColourEmbedder
 
 VERSION = "rules-test;ocr=fake;classifier=none"
 SUSPICIOUS = Finding("override_instructions", Source.OCR, ("native",), 0.9, "ignore previous")
 
 
 def clean(data: bytes, limits: Limits) -> Prepared:
-    return Prepared(normalize(data, limits), ScanReport(0.0, Verdict.CLEAN, (), VERSION))
+    upload = decode_upload(data, limits)
+    ocr_text = "\n".join(upload.metadata_text)
+    report = ScanReport(0.0, Verdict.CLEAN, (), VERSION, ocr_text)
+    embedding = ColourEmbedder().embed_image(upload.image)
+    return Prepared(normalize_decoded(upload), report, embedding)
+
+
+def clean_without_embedder(data: bytes, limits: Limits) -> Prepared:
+    """A worker configured with ``SIGHTGUARD_SEARCH__EMBEDDER=none``: text only."""
+    prepared = clean(data, limits)
+    return Prepared(prepared.normalized, prepared.report)
 
 
 def suspicious(data: bytes, limits: Limits) -> Prepared:
-    report = ScanReport(0.9, Verdict.QUARANTINED, (SUSPICIOUS,), VERSION)
+    report = ScanReport(0.9, Verdict.QUARANTINED, (SUSPICIOUS,), VERSION, "ignore previous")
     return Prepared(normalize(data, limits), report)

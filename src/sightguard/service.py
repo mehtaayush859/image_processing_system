@@ -23,6 +23,7 @@ from sightguard.imaging import TransformResult, TransformSpec
 from sightguard.logs import log_event
 from sightguard.ratelimit import RateLimiter
 from sightguard.sandbox import Sandbox
+from sightguard.search.service import SearchService, load_text_embedder
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import check_current
@@ -51,9 +52,12 @@ class ImageService:
         pepper = settings.api_key_pepper.get_secret_value()
         self.db: Database | None = None
         self.assets: AssetService | None = None
+        self.search: SearchService | None = None
         if settings.database_url is None or settings.blob_dir is None:
             self.keys = KeyStore.from_records(pepper, settings.api_keys)
             return
+        # Before the pool opens: a tampered or missing model stops start-up (SR-51).
+        text_embedder = load_text_embedder(settings.search)
         db = Database(settings.database_url.get_secret_value(), pool_size=settings.db_pool_size)
         db.open()
         ready = False
@@ -69,6 +73,7 @@ class ImageService:
         self.assets = AssetService(
             db, AssetBlobs.local(settings.blob_dir), settings.max_assets_per_owner
         )
+        self.search = SearchService(self.assets, settings.search, text_embedder)
 
     def close(self) -> None:
         if self.db is not None:

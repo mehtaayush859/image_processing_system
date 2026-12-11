@@ -30,6 +30,9 @@ from sightguard.api.rest.schemas import (
     ErrorOut,
     FindingOut,
     ScanReportOut,
+    SearchHitOut,
+    SearchIn,
+    SearchOut,
     TransformOut,
     TransformSpecIn,
 )
@@ -39,6 +42,7 @@ from sightguard.auth import Scope as KeyScope
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.logs import configure_logging
+from sightguard.search.service import SearchRequest, SearchService
 from sightguard.service import ImageService
 from sightguard.storage.repositories import AssetRecord
 
@@ -124,6 +128,7 @@ def require_scope(scope: KeyScope) -> Callable[[Request], Principal]:
 TransformCaller = Annotated[Principal, Depends(require_scope(KeyScope.TRANSFORM))]
 AssetReader = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_READ))]
 AssetWriter = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_WRITE))]
+Searcher = Annotated[Principal, Depends(require_scope(KeyScope.SEARCH))]
 
 
 def _caller(request: Request, principal: Principal) -> Caller:
@@ -237,6 +242,40 @@ def _asset_routes(v1: APIRouter) -> None:
         return Response(status_code=204)
 
 
+def _search_routes(v1: APIRouter) -> None:
+    @v1.post("/search", response_model=SearchOut, tags=["search"])
+    def search(request: Request, principal: Searcher, body: SearchIn) -> SearchOut:
+        """Search your ready assets by text or by `similar_to` one of them, best first.
+
+        Text is matched against the words in each image (OCR) and, when the server has an
+        embedder, by what the image shows. `rankers` says which ran. Quarantined assets are
+        never returned. 409 `not_ready` if `similar_to` has no image embedding."""
+        service: SearchService = request.app.state.search
+        results = service.search(
+            _caller(request, principal),
+            SearchRequest(
+                query=body.query,
+                similar_to=body.similar_to,
+                limit=body.limit,
+                created_after=body.created_after,
+                created_before=body.created_before,
+                max_risk=body.max_risk,
+            ),
+        )
+        return SearchOut(
+            items=[
+                SearchHitOut(
+                    asset=_asset_out(h.asset),
+                    score=h.score,
+                    vector_rank=h.vector_rank,
+                    keyword_rank=h.keyword_rank,
+                )
+                for h in results.hits
+            ],
+            rankers=list(results.rankers),
+        )
+
+
 def create_app(settings: Settings, service: ImageService | None = None) -> FastAPI:
     svc = service or ImageService(settings)
 
@@ -249,6 +288,7 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     app = FastAPI(title="SightGuard", version=__version__, redoc_url=None, lifespan=lifespan)
     app.state.service = svc
     app.state.assets = svc.assets
+    app.state.search = svc.search
     app.add_middleware(BodyLimitMiddleware, max_body=settings.limits.max_bytes + MULTIPART_OVERHEAD)
 
     @app.exception_handler(SightGuardError)
@@ -292,6 +332,8 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
 
     if svc.assets is not None:
         _asset_routes(v1)
+    if svc.search is not None:
+        _search_routes(v1)
     app.include_router(v1)
     return app
 

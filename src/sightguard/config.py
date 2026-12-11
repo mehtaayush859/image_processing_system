@@ -33,6 +33,7 @@ from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, Scope
 from sightguard.imaging import Limits
 from sightguard.ratelimit import RateLimits
 from sightguard.scan.settings import ScanSettings
+from sightguard.search.settings import SearchSettings
 
 
 def _host_of(bind: str) -> str:
@@ -84,6 +85,7 @@ class WorkerSettings(BaseSettings):
     limits: WorkerLimits = Field(default_factory=WorkerLimits)
     ingest: IngestSettings = Field(default_factory=IngestSettings)
     scan: ScanSettings = Field(default_factory=ScanSettings)
+    search: SearchSettings = Field(default_factory=SearchSettings)
 
     @model_validator(mode="after")
     def _lease_outlives_a_job(self) -> Self:
@@ -114,6 +116,7 @@ class Settings(BaseSettings):
     db_pool_size: PositiveInt = 10
     blob_dir: Path | None = None
     max_assets_per_owner: PositiveInt = 1000
+    search: SearchSettings = Field(default_factory=SearchSettings)
 
     @property
     def tls(self) -> tuple[Path, Path] | None:

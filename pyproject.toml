@@ -24,6 +24,8 @@ dependencies = [
 [project.optional-dependencies]
 # Opt-in injection classifier (SIGHTGUARD_SCAN__CLASSIFIER=deberta); model via scripts/fetch_models.py.
 classifier = ["tokenizers>=0.23.3"]
+# Text queries embedded by CLIP in the API (SIGHTGUARD_SEARCH__EMBEDDER=clip): its tokenizer.
+search = ["tokenizers>=0.23.3"]
 
 [project.scripts]
 sightguard = "sightguard.cli:main"
