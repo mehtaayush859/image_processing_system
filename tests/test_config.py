@@ -8,7 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from sightguard.auth import KeyStore, Scope, generate_key
-from sightguard.config import WORKER_MEMORY_BYTES, Settings, WorkerSettings, is_loopback
+from sightguard.config import WORKER_MEMORY_BYTES, Settings, WorkerSettings
+from sightguard.netutil import is_loopback
 
 PEPPER = "e" * 40
 
@@ -126,3 +127,33 @@ def test_worker_refuses_a_classifier_without_its_model_dir(
     env.setenv("SIGHTGUARD_SCAN__CLASSIFIER", "deberta")
     with pytest.raises(ValidationError, match="model_dir"):
         WorkerSettings()  # type: ignore[call-arg]
+
+
+def test_llm_and_rag_from_env(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SIGHTGUARD_LLM__PROVIDER", "ollama")
+    env.setenv("SIGHTGUARD_LLM__MODEL", "qwen3:1.7b")
+    env.setenv("SIGHTGUARD_RAG__TOP_K", "3")
+    settings = Settings()  # type: ignore[call-arg]
+    assert (settings.llm.provider, settings.llm.model) == ("ollama", "qwen3:1.7b")
+    assert settings.rag.top_k == 3
+
+
+def test_llm_is_off_by_default(env: pytest.MonkeyPatch) -> None:
+    assert Settings().llm.provider == "none"  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SIGHTGUARD_LLM__BASE_URL", "http://10.1.2.3:11434"),  # plaintext prompts off-host
+        ("SIGHTGUARD_LLM__PROVIDER", "groq"),  # not implemented: refused, not ignored
+        ("SIGHTGUARD_RAG__MAX_CONTEXT_CHARS", "500"),  # smaller than one source (1500)
+        ("SIGHTGUARD_RAG__TOP_K", "0"),
+    ],
+)
+def test_bad_llm_and_rag_settings_are_refused(
+    env: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    env.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings()  # type: ignore[call-arg]

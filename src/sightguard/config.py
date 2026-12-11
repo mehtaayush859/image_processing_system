@@ -12,7 +12,6 @@ its own process, so ``SIGHTGUARD_DATABASE_URL`` there is the worker role's URL.
 
 from __future__ import annotations
 
-import ipaddress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -31,6 +30,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, Scope
 from sightguard.imaging import Limits
+from sightguard.llm.settings import LlmSettings
+from sightguard.netutil import is_loopback
+from sightguard.rag.settings import RagSettings
 from sightguard.ratelimit import RateLimits
 from sightguard.scan.settings import ScanSettings
 from sightguard.search.settings import SearchSettings
@@ -38,15 +40,6 @@ from sightguard.search.settings import SearchSettings
 
 def _host_of(bind: str) -> str:
     return bind.rsplit(":", 1)[0].strip("[]")
-
-
-def is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 class IngestSettings(BaseModel):
@@ -117,6 +110,8 @@ class Settings(BaseSettings):
     blob_dir: Path | None = None
     max_assets_per_owner: PositiveInt = 1000
     search: SearchSettings = Field(default_factory=SearchSettings)
+    llm: LlmSettings = Field(default_factory=LlmSettings)
+    rag: RagSettings = Field(default_factory=RagSettings)
 
     @property
     def tls(self) -> tuple[Path, Path] | None:
