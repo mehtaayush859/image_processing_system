@@ -8,6 +8,11 @@ The HTTP client is deliberately narrow: environment proxies are ignored (prompts
 user's image text and must go only where configured), redirects are refused, the reply is
 capped in size, and every failure becomes one generic ``unavailable`` error. Error bodies are
 never logged or returned: they could echo the prompt.
+
+Tool calling (docs.ollama.com/capabilities/tool-calling, read 2026-12-10): tools go out as
+``{"type": "function", "function": {name, description, parameters}}``; calls come back in
+``message.tool_calls`` with ``arguments`` as a JSON object (no call id). Tool results go back as
+``{"role": "tool", "tool_name", "content"}`` after the assistant turn that asked for them.
 """
 
 from __future__ import annotations
@@ -17,10 +22,11 @@ import json
 import logging
 import urllib.error
 import urllib.request
-from typing import Final
+from collections.abc import Sequence
+from typing import Any, Final
 
 from sightguard.errors import ErrorCode, SightGuardError
-from sightguard.llm.provider import ChatMessage, Completion
+from sightguard.llm.provider import ChatMessage, Completion, ToolCall, ToolSpec
 from sightguard.llm.settings import LlmSettings
 from sightguard.logs import log_event
 from sightguard.netutil import build_opener
@@ -38,6 +44,40 @@ def _optional_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _wire_message(message: ChatMessage) -> dict[str, Any]:
+    wire: dict[str, Any] = {"role": message.role.value, "content": message.content}
+    if message.tool_calls:
+        wire["tool_calls"] = [
+            {"type": "function", "function": {"name": c.name, "arguments": dict(c.arguments)}}
+            for c in message.tool_calls
+        ]
+    if message.tool_name is not None:
+        wire["tool_name"] = message.tool_name
+    return wire
+
+
+def _wire_tool(tool: ToolSpec) -> dict[str, Any]:
+    function = {"name": tool.name, "description": tool.description, "parameters": tool.parameters}
+    return {"type": "function", "function": function}
+
+
+def _parse_tool_calls(raw: object) -> tuple[ToolCall, ...]:
+    """Shape checks only; the agent validates names and arguments against its registry."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise _unavailable("bad_tool_call")
+    calls: list[ToolCall] = []
+    for item in raw:
+        function = item.get("function") if isinstance(item, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        arguments = function.get("arguments") if isinstance(function, dict) else None
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            raise _unavailable("bad_tool_call")
+        calls.append(ToolCall(name, arguments))
+    return tuple(calls)
+
+
 class OllamaProvider:
     def __init__(
         self, settings: LlmSettings, opener: urllib.request.OpenerDirector | None = None
@@ -50,10 +90,12 @@ class OllamaProvider:
     def model(self) -> str:
         return self._settings.model
 
-    def complete(self, messages: list[ChatMessage], max_tokens: int) -> Completion:
-        body = {
+    def complete(
+        self, messages: list[ChatMessage], max_tokens: int, tools: Sequence[ToolSpec] = ()
+    ) -> Completion:
+        body: dict[str, Any] = {
             "model": self._settings.model,
-            "messages": [{"role": m.role.value, "content": m.content} for m in messages],
+            "messages": [_wire_message(m) for m in messages],
             "stream": False,
             "think": False,
             "options": {
@@ -63,6 +105,8 @@ class OllamaProvider:
                 "num_ctx": self._settings.context_tokens,
             },
         }
+        if tools:
+            body["tools"] = [_wire_tool(t) for t in tools]
         request = urllib.request.Request(  # noqa: S310  (scheme checked in LlmSettings: http(s) only)
             self._url,
             data=json.dumps(body).encode(),
@@ -92,11 +136,14 @@ class OllamaProvider:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise _unavailable("invalid_json") from exc
         message = reply.get("message") if isinstance(reply, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or reply.get("done") is not True:
+        if not isinstance(message, dict) or reply.get("done") is not True:
+            raise _unavailable("unexpected_reply")
+        content = message.get("content")
+        if not isinstance(content, str):
             raise _unavailable("unexpected_reply")
         return Completion(
             content,
             prompt_tokens=_optional_int(reply.get("prompt_eval_count")),
             output_tokens=_optional_int(reply.get("eval_count")),
+            tool_calls=_parse_tool_calls(message.get("tool_calls")),
         )

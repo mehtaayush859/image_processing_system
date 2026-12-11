@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.llm.factory import build_provider
 from sightguard.llm.ollama import MAX_RESPONSE_BYTES, OllamaProvider
-from sightguard.llm.provider import ChatMessage, Role
+from sightguard.llm.provider import ChatMessage, Role, ToolCall, ToolSpec
 from sightguard.llm.settings import LlmSettings
 from tests.llm.fake_server import FakeServer, Received, Reply, fake_server, json_reply, ollama_reply
 
@@ -156,3 +156,80 @@ def test_the_factory_builds_only_what_is_configured() -> None:
     built = build_provider(LlmSettings(provider="ollama", model="qwen3:0.6b"))
     assert isinstance(built, OllamaProvider)
     assert built.model == "qwen3:0.6b"
+
+
+WEATHER = ToolSpec(
+    "get_weather",
+    "Current weather for a city",
+    {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+)
+
+
+def test_offers_tools_and_parses_tool_calls(server: FakeServer) -> None:
+    """Wire format per docs.ollama.com/capabilities/tool-calling (read 2026-12-10)."""
+    calls = [{"function": {"name": "get_weather", "arguments": {"city": "Oslo"}}}]
+    server.reply = lambda _: ollama_reply(
+        "", message={"role": "assistant", "content": "", "tool_calls": calls}
+    )
+    completion = provider(server).complete(MESSAGES, 64, [WEATHER])
+    assert completion.text == ""
+    assert completion.tool_calls == (ToolCall("get_weather", {"city": "Oslo"}),)
+    assert server.received[0].json()["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Current weather for a city",
+                "parameters": WEATHER.parameters,
+            },
+        }
+    ]
+
+
+def test_no_tools_key_without_tools(server: FakeServer) -> None:
+    server.reply = lambda _: ollama_reply("hi")
+    provider(server).complete(MESSAGES, 64)
+    assert "tools" not in server.received[0].json()
+
+
+def test_replays_tool_turns_in_the_history(server: FakeServer) -> None:
+    server.reply = lambda _: ollama_reply("sunny")
+    history = [
+        *MESSAGES,
+        ChatMessage(Role.ASSISTANT, "", tool_calls=(ToolCall("get_weather", {"city": "Oslo"}),)),
+        ChatMessage(Role.TOOL, "sunny, 3 C", tool_name="get_weather"),
+    ]
+    provider(server).complete(history, 64, [WEATHER])
+    messages = server.received[0].json()["messages"]
+    assert isinstance(messages, list)
+    assert messages[2:] == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": {"city": "Oslo"}},
+                }
+            ],
+        },
+        {"role": "tool", "content": "sunny, 3 C", "tool_name": "get_weather"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        "not a list",
+        ["not an object"],
+        [{"function": "get_weather"}],
+        [{"function": {"name": 7, "arguments": {}}}],
+        [{"function": {"name": "get_weather", "arguments": '{"city": "Oslo"}'}}],  # string args
+        [{"function": {"name": "get_weather"}}],
+    ],
+)
+def test_malformed_tool_calls_fail_closed(server: FakeServer, calls: object) -> None:
+    server.reply = lambda _: ollama_reply(
+        "", message={"role": "assistant", "content": "", "tool_calls": calls}
+    )
+    unavailable(provider(server))

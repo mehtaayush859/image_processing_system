@@ -17,6 +17,7 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from sightguard.logs import LOGGER
 from sightguard.storage.db import APP_ROLE, WORKER_ROLE
 from sightguard.storage.migrate import migrate
 
@@ -28,6 +29,15 @@ class PgUrls:
     admin: str  # table owner: migrations, key admin, test setup and inspection
     app: str  # a login member of sightguard_app: what the servers use
     worker: str  # a login member of sightguard_worker: what the ingest worker uses
+
+
+@pytest.fixture(autouse=True)
+def restore_logging() -> Iterator[None]:
+    """CLI entry points call ``configure_logging``, which stops propagation to the root logger
+    (where ``caplog`` listens). Undo it after each test so log assertions do not depend on order."""
+    saved = (LOGGER.handlers[:], LOGGER.level, LOGGER.propagate)
+    yield
+    LOGGER.handlers[:], LOGGER.level, LOGGER.propagate = saved
 
 
 @pytest.fixture(scope="session")
