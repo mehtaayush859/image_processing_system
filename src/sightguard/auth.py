@@ -35,6 +35,7 @@ class Scope(StrEnum):
     ASSETS_READ = "assets:read"
     ASSETS_WRITE = "assets:write"
     SEARCH = "search"
+    ASK = "ask"  # M6 RAG: LLM answers quoting the caller's image text
 
 
 class ApiKeyRecord(BaseModel):

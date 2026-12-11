@@ -22,7 +22,13 @@ from sightguard.storage.repositories import (
     ReadyAsset,
     ScanReportRepository,
 )
-from sightguard.storage.search import SearchFilters, SearchIndexRepository, SearchQuery
+from sightguard.storage.search import (
+    MAX_ANY_TERMS,
+    SearchFilters,
+    SearchIndexRepository,
+    SearchQuery,
+    any_terms,
+)
 from tests.conftest import PgUrls
 
 MODEL = "test-model"
@@ -299,3 +305,44 @@ def test_malformed_queries_are_programming_errors(
 ) -> None:
     with pytest.raises(ValueError, match=r"search|exclusive|model"), app_db.transaction() as conn:
         SearchIndexRepository(conn).search(owner, query)
+
+
+# --- RAG retrieval (M6) ---------------------------------------------------------------------
+
+
+def test_match_any_finds_rows_with_some_of_the_words(
+    admin: psycopg.Connection, app_db: Database, owner: str
+) -> None:
+    both = indexed(admin, owner, text="quarterly report due friday")
+    one = indexed(admin, owner, text="report template")
+    indexed(admin, owner, text="lunch menu")
+    question = "When is the quarterly report due for finance?"
+    assert search(app_db, owner, text=question) == []  # every word: no image has them all
+    assert search(app_db, owner, text=question, match_any=True) == [both, one]
+
+
+@pytest.mark.parametrize(
+    "text", ["or or or", '"unbalanced -quote', "!!! ???", "", "x " * 100, "drop table; --"]
+)
+def test_match_any_survives_odd_questions(
+    admin: psycopg.Connection, app_db: Database, owner: str, text: str
+) -> None:
+    indexed(admin, owner, text="table notes")
+    search(app_db, owner, text=text, match_any=True)  # never a syntax error
+
+
+def test_any_terms_keeps_only_words_and_caps_them() -> None:
+    assert any_terms('What\'s "due" (by) -Friday?') == "What or s or due or by or Friday"
+    assert any_terms("w " * 100).count(" or ") == MAX_ANY_TERMS - 1
+
+
+def test_ocr_texts_are_owner_scoped_and_ready_only(
+    admin: psycopg.Connection, app_db: Database, owner: str
+) -> None:
+    mine = indexed(admin, owner, text="my words")
+    not_ready = pending(admin, owner, text="still working")
+    other = OwnerRepository(admin).ensure(f"s-{new_ulid().lower()}")
+    theirs = indexed(admin, other, text="their words")
+    with app_db.transaction() as conn:
+        texts = SearchIndexRepository(conn).ocr_texts(owner, [mine, not_ready, theirs])
+    assert texts == {mine: "my words"}
