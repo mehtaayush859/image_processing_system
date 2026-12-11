@@ -10,13 +10,14 @@ from email.policy import HTTP
 
 import pytest
 
+from sightguard.auth import Scope, generate_key
 from sightguard.client import JSON_REPLY_LIMIT, ApiClient, ApiError, api_base
 from sightguard.tools.api import RestImageApi
 from tests.images import marker_png
 from tests.llm.fake_server import FakeServer, Received, Reply, fake_server, json_reply
 from tests.tools.fakes import ASSET
 
-KEY = "sg_0123456789ab_" + "k" * 43
+KEY, _ = generate_key("p" * 40, {Scope.SEARCH})  # the stub records it; never verified
 
 
 @pytest.fixture
