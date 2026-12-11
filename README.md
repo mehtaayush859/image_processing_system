@@ -34,7 +34,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M4 | Pre-flight prompt-injection scanner: multi-resolution OCR, rules, optional classifier, quarantine | Complete |
 | M5 | Hybrid search: CLIP image embeddings (ONNX, in the sandbox, clean images only) and OCR keyword search, fused with RRF | Complete |
 | M6 | RAG chat: `POST /v1/ask` and `sightguard ask` answer from your images' OCR text with a local LLM (Ollama), spotlighted context and validated citations | Complete |
-| M7 to M12 | Agent and MCP server, evaluations, observability, Kubernetes, adversarial testing, release | Planned |
+| M7 | Tool-calling agent (`sightguard agent`) and MCP server (`sightguard-mcp`) over one least-privilege tool registry, with budgets, confirmation and a pinned tool manifest | Complete |
+| M8 to M12 | Evaluations, observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -73,9 +74,16 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   using a local model through Ollama (off by default). Image text is fenced and escaped as untrusted data, the
   answer is reduced to plain text with links removed, and it must cite the images it used: an answer whose
   citations are missing or invented becomes "not found". Questions and answers are never logged.
+- **Tool-calling agent:** `sightguard agent "make a thumbnail of my sprint whiteboard"` lets a local model use six
+  least-privilege tools (search, asset info, scan report, ask, transform, thumbnail) through the REST API with the
+  agent's own key. Every tool call is validated against a strict schema, loops and budgets stop runaway sessions,
+  side effects need a "y" at the terminal, tool results reach the model as escaped untrusted data, and the answer
+  may only cite images that a tool actually returned.
+- **MCP server:** `sightguard-mcp` publishes the same tools to MCP hosts (Claude Desktop, IDEs) over stdio, or over
+  local HTTP with a bearer token. The tool descriptions are pinned by hash, so any change is reviewed.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
-- **Command-line client:** `sightguard transform` for image operations and `sightguard keys create|revoke` and `sightguard db migrate`
-  for administration.
+- **Command-line client:** `sightguard transform` for image operations, `sightguard ask` and `sightguard agent`,
+  and `sightguard keys create|revoke` and `sightguard db migrate` for administration.
 - **Operational basics:** the standard gRPC health service, `GET /healthz`, OpenAPI documentation at `/docs`, and
   structured JSON logs.
 
@@ -232,6 +240,27 @@ SIGHTGUARD_API_KEY=<key> uv run sightguard ask "when is the quarterly report due
 SIGHTGUARD_API_KEY=<key> uv run sightguard ask            # one question per line; empty line quits
 ```
 
+Agent: talks to Ollama directly (`SIGHTGUARD_LLM__PROVIDER=ollama`; a model with tool calling, such as `qwen3:4b`)
+and to the API with its own key. Give that key only the scopes the agent needs. Image tools are offered only with
+`--output-dir`, and each run asks for confirmation on the terminal (piped input always declines).
+
+```bash
+uv run sightguard keys create --db --owner alice --scope search --scope assets:read --scope transform
+export SIGHTGUARD_LLM__PROVIDER=ollama SIGHTGUARD_API_KEY=<key>
+uv run sightguard agent "find my sprint whiteboard and tell me the deadline"
+uv run sightguard agent "make a 128px thumbnail of my roadmap image" --output-dir out/ -v   # -v logs each tool call
+```
+
+MCP server (`uv sync --extra mcp`): it calls the API with its own `SIGHTGUARD_API_KEY`. For a desktop host, add
+it as a stdio server: command `uv`, args `run --directory /path/to/repo sightguard-mcp`, env
+`SIGHTGUARD_API_KEY`. For local HTTP:
+
+```bash
+T=$(openssl rand -hex 32)                     # give T to the MCP client as "Authorization: Bearer $T"
+export SIGHTGUARD_MCP__TOKEN_SHA256=$(printf %s "$T" | shasum -a 256 | cut -d' ' -f1)
+uv run sightguard-mcp --transport http        # http://127.0.0.1:8765/mcp, loopback only
+```
+
 ## Usage
 
 ### gRPC server and CLI
@@ -319,6 +348,10 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_SEARCH__EMBEDDER` / `__MODEL_DIR` | `none` / unset | Worker and API: `clip` enables image embeddings and vector search (needs the model directory) |
 | `SIGHTGUARD_SEARCH__CANDIDATES` / `__RRF_K` | `100` / `60` | Candidates per ranker before fusion; RRF constant |
 | `SIGHTGUARD_SEARCH__STATEMENT_TIMEOUT_MS` | `2000` | Per-search database time budget (503 `busy` when exceeded) |
+| `SIGHTGUARD_AGENT__MAX_STEPS` / `__MAX_TOOL_CALLS` | `8` / `12` | Agent: model calls and tool calls per session |
+| `SIGHTGUARD_AGENT__MAX_TOKENS` / `__WALL_SECONDS` | `40000` / `120` | Agent: tokens (prompt + output, summed over steps) and wall time per session |
+| `SIGHTGUARD_MCP__HOST` / `__PORT` | `127.0.0.1` / `8765` | MCP HTTP transport; the host must be loopback |
+| `SIGHTGUARD_MCP__TOKEN_SHA256` | unset | MCP HTTP: SHA-256 (hex) of the bearer token; required for `--transport http` |
 | `SIGHTGUARD_LLM__PROVIDER` / `__MODEL` | `none` / `qwen3:4b` | API: `ollama` enables `POST /v1/ask` with this model |
 | `SIGHTGUARD_LLM__BASE_URL` | `http://127.0.0.1:11434` | Ollama URL; plain http only to a loopback host |
 | `SIGHTGUARD_LLM__TIMEOUT_SECONDS` / `__MAX_OUTPUT_TOKENS` / `__CONTEXT_TOKENS` | `60` / `512` / `8192` | Per-call budgets |
@@ -335,6 +368,11 @@ Before deploying, work through this list.
 - Load `SIGHTGUARD_API_KEY_PEPPER` and the three database passwords from a secret manager, never from a file baked into
   an image. Rotating the pepper invalidates every key, so plan rotations.
 - Issue database keys with the fewest scopes and an expiry (`--expires-days`); give `ask` only to callers that need it.
+- Give the agent and the MCP server their **own** keys, with only the scopes their tools need (`search`,
+  `assets:read`; `ask` and `transform` only if wanted). The key is the hard limit on what a model can do.
+- MCP over HTTP: generate a random token (32+ bytes), give only its SHA-256 to the server
+  (`SIGHTGUARD_MCP__TOKEN_SHA256`), and rotate it if a client config leaks. HTTP is loopback-only: remote MCP needs
+  OAuth 2.1 and TLS, which are not implemented. Use stdio for desktop hosts.
 
 **Network and TLS**
 - Serve REST and gRPC over TLS (`SIGHTGUARD_TLS_*`), or behind a TLS-terminating proxy with
@@ -343,6 +381,8 @@ Before deploying, work through this list.
   API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
 - Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.
 - Set proxy and load-balancer timeouts above the LLM timeout (60 s by default) for `/v1/ask`.
+- Run `sightguard agent` and `sightguard-mcp` next to the user (their machine or a trusted host). They need the
+  model and the API, nothing else.
 
 **Database**
 - Run `sightguard db migrate` as a one-off job with the admin URL; servers use `sightguard_app`, workers
@@ -363,7 +403,10 @@ Before deploying, work through this list.
 - A hosted LLM sends image text to a third party: keep the default local provider unless that is acceptable.
 
 **Operations**
-- Ship the JSON logs and alert on `llm_error`, `rag_busy`, quarantine rate and worker failures. Logs never contain
+- Review a tool manifest change (the pinned hash in `tests/tools/test_registry.py`) as a security change: MCP hosts
+  show tool descriptions to their models.
+- Ship the JSON logs and alert on `llm_error`, `rag_busy`, quarantine rate, worker failures, `mcp_auth_failed`, and
+  agent sessions that stop on budgets or loops (`agent_run` `stop`). Logs never contain
   questions, answers or image text; keep it that way in any log pipeline.
 - Keep CI gating on tests, pip-audit, gitleaks, Semgrep and Trivy, and rebuild images for OS security updates.
 - Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no retention jobs.
@@ -461,6 +504,10 @@ src/sightguard/
   search/                     CLIP embedders (ONNX), search settings, search service
   llm/                        LLM provider port and the Ollama adapter (stdlib HTTP, no proxies or redirects)
   rag/                        RAG: spotlighted prompt, answer sanitiser and citation check, ask service
+  client.py                   REST client shared by the CLI, the agent and the MCP server (URL rules, size caps)
+  tools/                      tool registry (strict argument models, minimal results, pinned manifest) + REST adapter
+  agent/                      agent loop (checks, budgets, confirmation, untrusted results) and the agent CLI
+  mcp_server/                 MCP server (stdio or loopback HTTP with bearer auth) over the tool registry
   netutil.py                  loopback check and the hardened HTTP opener
   storage/                    Postgres pool, migrations (SQL), repositories, hybrid search SQL, local blob store
   ratelimit.py                token-bucket rate limiter
@@ -478,6 +525,7 @@ tests/
   search/                     CLIP preprocessing and embedders (fake sessions; real model when available)
   llm/                        Ollama adapter against a local fake server (wire format, failure modes)
   rag/                        prompt construction, escaping, sanitiser and citation validation
+  tools/, agent/, mcp_server/ tool registry, agent loop (scripted model), agent CLI, end-to-end on real API + DB, MCP
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
@@ -526,7 +574,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M7 | Tool-calling agent and MCP server with least-privilege tools |
 | M8 | Evaluation harness for retrieval, injection detection and agent behaviour |
 | M9 | Observability with OpenTelemetry, Prometheus and Grafana |
 | M10 | Kubernetes deployment (kind, Kustomize, Pod Security, NetworkPolicy) |
