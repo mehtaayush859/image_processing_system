@@ -26,12 +26,15 @@ dependencies = [
 classifier = ["tokenizers>=0.23.3"]
 # Text queries embedded by CLIP in the API (SIGHTGUARD_SEARCH__EMBEDDER=clip): its tokenizer.
 search = ["tokenizers>=0.23.3"]
+# MCP server (sightguard-mcp): official SDK; not needed by the API or worker images.
+mcp = ["mcp>=2.3.0"]
 
 [project.scripts]
 sightguard = "sightguard.cli:main"
 sightguard-grpc = "sightguard.api.grpc.server:main"
 sightguard-rest = "sightguard.api.rest.app:main"
 sightguard-worker = "sightguard.ingest:main"
+sightguard-mcp = "sightguard.mcp_server.server:main"
 
 [dependency-groups]
 dev = [
