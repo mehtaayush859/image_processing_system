@@ -20,7 +20,9 @@ from sightguard.auth import ApiKeyRecord, KeyLookup, KeyStore, Principal, Scope
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.imaging import TransformResult, TransformSpec
+from sightguard.llm.factory import build_provider
 from sightguard.logs import log_event
+from sightguard.rag.service import RagService
 from sightguard.ratelimit import RateLimiter
 from sightguard.sandbox import Sandbox
 from sightguard.search.service import SearchService, load_text_embedder
@@ -53,6 +55,7 @@ class ImageService:
         self.db: Database | None = None
         self.assets: AssetService | None = None
         self.search: SearchService | None = None
+        self.rag: RagService | None = None
         if settings.database_url is None or settings.blob_dir is None:
             self.keys = KeyStore.from_records(pepper, settings.api_keys)
             return
@@ -74,6 +77,13 @@ class ImageService:
             db, AssetBlobs.local(settings.blob_dir), settings.max_assets_per_owner
         )
         self.search = SearchService(self.assets, settings.search, text_embedder)
+        self.rag = RagService(
+            self.assets,
+            self.search,
+            build_provider(settings.llm),
+            settings.rag,
+            settings.llm.max_output_tokens,
+        )
 
     def close(self) -> None:
         if self.db is not None:
