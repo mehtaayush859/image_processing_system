@@ -1,4 +1,4 @@
-.PHONY: proto lint format type test audit sast check docker db-up db-down
+.PHONY: proto lint format type test audit sast check eval docker db-up db-down
 
 UV ?= uv
 
@@ -32,6 +32,10 @@ sast:  # Semgrep CE in Docker, read-only mount; CI runs the same args (.github/w
 	docker run --rm -v "$(CURDIR):/src:ro" -w /src $(SEMGREP_IMAGE) semgrep $(SEMGREP_ARGS)
 
 check: lint type test audit
+
+EVAL_ARGS ?= --baseline evals/baseline.json
+eval:  # all suites, scripted model; retrieval needs SIGHTGUARD_EVAL_ADMIN_DATABASE_URL (docs: README)
+	$(UV) run --frozen sightguard-eval $(EVAL_ARGS)
 
 docker:
 	docker build -t sightguard:dev .

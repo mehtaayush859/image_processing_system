@@ -10,6 +10,7 @@ from hypothesis import strategies as st
 from PIL import Image
 
 from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.evals.images import encode
 from sightguard.imaging import (
     Axis,
     Flip,
@@ -24,14 +25,7 @@ from sightguard.imaging import (
     sniff_format,
     transform,
 )
-from tests.images import (
-    decode,
-    disallowed_formats,
-    encode,
-    marker_png,
-    png_header_only,
-    white_corner,
-)
+from tests.images import decode, disallowed_formats, marker_png, png_header_only, white_corner
 
 LIMITS = Limits()
 

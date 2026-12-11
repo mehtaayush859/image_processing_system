@@ -24,6 +24,7 @@ from pydantic import SecretStr
 from sightguard.api.rest.app import PUBLIC_PATHS, create_app
 from sightguard.auth import Scope, generate_key
 from sightguard.config import IngestSettings, Settings
+from sightguard.evals.images import encode
 from sightguard.ids import new_ulid
 from sightguard.ingest import IngestWorker
 from sightguard.sandbox import Sandbox
@@ -34,7 +35,7 @@ from sightguard.storage.migrate import MigrationError
 from sightguard.storage.repositories import KeyRepository, OwnerRepository
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS, operations
 from tests.conftest import PgUrls
-from tests.images import decode, disallowed_formats, encode, marker_png, unique_png
+from tests.images import decode, disallowed_formats, marker_png, unique_png
 from tests.preparers import SUSPICIOUS, clean, suspicious
 
 MAX_ASSETS = 5

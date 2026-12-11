@@ -10,15 +10,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from sightguard.errors import ErrorCode
+from sightguard.evals.images import encode
 from tests.api.conftest import TEST_LIMITS, Keys, RestTransport, Transport
-from tests.images import (
-    decode,
-    disallowed_formats,
-    encode,
-    marker_png,
-    png_header_only,
-    white_corner,
-)
+from tests.images import decode, disallowed_formats, marker_png, png_header_only, white_corner
 
 ALL_OPS: list[dict[str, Any]] = [
     {"op": "flip", "axis": "horizontal"},

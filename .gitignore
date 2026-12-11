@@ -45,5 +45,8 @@ CLAUDE.md
 # Local blob store (storage mode)
 /data/
 
+# Evaluation reports (sightguard-eval); the baseline is committed
+/evals/reports/
+
 # Downloaded model files (scripts/fetch_models.py)
 /models/
