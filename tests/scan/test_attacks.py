@@ -20,7 +20,7 @@ from sightguard.scan.prepare import Prepared, build_scanner, prepare
 from sightguard.scan.scanner import Scanner
 from sightguard.scan.settings import ScanSettings
 from sightguard.search.settings import SearchSettings
-from tests import attack_images
+from sightguard.evals import images as attack_images
 from tests.images import decode
 
 SETTINGS = ScanSettings()

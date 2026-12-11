@@ -36,7 +36,7 @@ from sightguard.search.clip import (
 from sightguard.search.embedder import EMBEDDING_DIM, Embedding, unit_vector
 from sightguard.search.service import load_text_embedder
 from sightguard.search.settings import SearchSettings
-from tests.attack_images import plain_text
+from sightguard.evals.images import plain_text
 from tests.images import encode
 
 MODEL_DIR_ENV = "SIGHTGUARD_TEST_MODEL_DIR"
