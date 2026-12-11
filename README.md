@@ -17,6 +17,7 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 - [Getting started](#getting-started)
 - [Usage](#usage)
 - [Configuration](#configuration)
+- [Production checklist](#production-checklist)
 - [API reference](#api-reference)
 - [Project layout](#project-layout)
 - [Development](#development)
@@ -324,6 +325,48 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_RAG__TOP_K` / `__MAX_SOURCE_CHARS` / `__MAX_CONTEXT_CHARS` | `5` / `1500` / `6000` | Images retrieved and how much of their text reaches the model |
 | `SIGHTGUARD_RAG__MAX_CONCURRENT` | `2` | Questions answered at once per API process (503 `busy` beyond) |
 | `SIGHTGUARD_ADMIN_DATABASE_URL` | unset | CLI only: `db migrate`, `keys create --db`, `keys revoke` |
+
+## Production checklist
+
+SightGuard is not yet production-ready (Kubernetes, observability and a shared rate-limit store arrive in M9 and M10).
+Before deploying, work through this list.
+
+**Secrets and keys**
+- Load `SIGHTGUARD_API_KEY_PEPPER` and the three database passwords from a secret manager, never from a file baked into
+  an image. Rotating the pepper invalidates every key, so plan rotations.
+- Issue database keys with the fewest scopes and an expiry (`--expires-days`); give `ask` only to callers that need it.
+
+**Network and TLS**
+- Serve REST and gRPC over TLS (`SIGHTGUARD_TLS_*`), or behind a TLS-terminating proxy with
+  `SIGHTGUARD_ALLOW_INSECURE_BIND=true` and no other route to the container.
+- Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
+  API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
+- Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.
+- Set proxy and load-balancer timeouts above the LLM timeout (60 s by default) for `/v1/ask`.
+
+**Database**
+- Run `sightguard db migrate` as a one-off job with the admin URL; servers use `sightguard_app`, workers
+  `sightguard_worker`, and the admin credentials never reach them.
+- Back up Postgres (assets metadata, audit log, search index) together with the blob directory.
+
+**Capacity and abuse limits**
+- Rate limits and the `/v1/ask` concurrency cap are per process: total LLM load is
+  processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica until the shared
+  limiter (M10).
+- Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
+
+**Models**
+- Fetch scanner and CLIP models at build time with `scripts/fetch_models.py` (SHA-256 verified); there are no runtime
+  downloads.
+- Pin the LLM: record the model digest from `ollama list` and check it on deploy, because a tag such as `qwen3:4b` can
+  be re-pushed. Evaluate answer quality, citation rate and latency with the chosen model before enabling `/v1/ask`.
+- A hosted LLM sends image text to a third party: keep the default local provider unless that is acceptable.
+
+**Operations**
+- Ship the JSON logs and alert on `llm_error`, `rag_busy`, quarantine rate and worker failures. Logs never contain
+  questions, answers or image text; keep it that way in any log pipeline.
+- Keep CI gating on tests, pip-audit, gitleaks, Semgrep and Trivy, and rebuild images for OS security updates.
+- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no retention jobs.
 
 ## API reference
 
