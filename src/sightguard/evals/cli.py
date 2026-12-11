@@ -116,18 +116,19 @@ def _retrieval(scan: Scanner, search: SearchSettings, *, require_db: bool) -> Su
 def run_suites(
     names: Sequence[str], model: LlmProvider | None, search: SearchSettings, *, require_db: bool
 ) -> list[SuiteResult]:
-    """The chosen suites, in a fixed order. Model files are pin-checked before anything runs."""
+    """The chosen suites, in a fixed order. Model files are pin-checked before anything runs;
+    the OCR scanner is built only for the suites that read images."""
     scan_settings = ScanSettings()
     verify_models(scan_settings, search)
-    scan = build_scanner(scan_settings)
+    scan = build_scanner(scan_settings) if {"scanner", "retrieval"} & set(names) else None
     results = []
     for name in SUITES:
         if name not in names:
             continue
         match name:
-            case "scanner":
+            case "scanner" if scan is not None:
                 results.append(scanner.run(scan, scanner.dataset()))
-            case "retrieval":
+            case "retrieval" if scan is not None:
                 results.append(_retrieval(scan, search, require_db=require_db))
             case "rag":
                 results.append(rag.run(rag.dataset(), model))
