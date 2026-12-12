@@ -19,6 +19,8 @@ dependencies = [
     "rapidocr>=3.10.1",           # injection scanner OCR (M4); bundles its ONNX models, no torch
     "onnxruntime>=1.32.0",        # CPU inference for OCR (and the optional classifier); cp314 wheels
     "numpy>=2.5.5",               # pixel arrays handed to the OCR engine
+    "opentelemetry-api>=1.46.1",  # tracing API (M9): a no-op until the `otel` extra installs an SDK
+    "prometheus-client>=0.26.0",  # /metrics exposition (M9); no dependencies
 ]
 
 [project.optional-dependencies]
@@ -28,6 +30,8 @@ classifier = ["tokenizers>=0.23.3"]
 search = ["tokenizers>=0.23.3"]
 # MCP server (sightguard-mcp): official SDK; not needed by the API or worker images.
 mcp = ["mcp>=2.3.0"]
+# Trace export (SIGHTGUARD_TELEMETRY__OTLP_ENDPOINT): OTel SDK + OTLP over gRPC (reuses grpcio).
+otel = ["opentelemetry-sdk>=1.46.1", "opentelemetry-exporter-otlp-proto-grpc>=1.46.1"]
 
 [project.scripts]
 sightguard = "sightguard.cli:main"
