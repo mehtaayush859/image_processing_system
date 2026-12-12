@@ -11,6 +11,7 @@ from __future__ import annotations
 from sightguard.imaging import Limits, decode_upload, normalize, normalize_decoded
 from sightguard.scan.model import Finding, ScanReport, Source, Verdict
 from sightguard.scan.prepare import Prepared
+from sightguard.telemetry.stages import StageClock
 from tests.embedders import ColourEmbedder
 
 VERSION = "rules-test;ocr=fake;classifier=none"
@@ -34,3 +35,13 @@ def clean_without_embedder(data: bytes, limits: Limits) -> Prepared:
 def suspicious(data: bytes, limits: Limits) -> Prepared:
     report = ScanReport(0.9, Verdict.QUARANTINED, (SUSPICIOUS,), VERSION, "ignore previous")
     return Prepared(normalize(data, limits), report)
+
+
+def timed(data: bytes, limits: Limits) -> Prepared:
+    """``clean`` with the stage timings the real ``prepare`` returns (nested: scan > OCR)."""
+    clock = StageClock()
+    with clock.stage("decode"):
+        prepared = clean(data, limits)
+    with clock.stage("scan"), clock.stage("scan.ocr.native"):
+        pass
+    return Prepared(prepared.normalized, prepared.report, prepared.embedding, clock.stages)

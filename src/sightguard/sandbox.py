@@ -19,6 +19,7 @@ import multiprocessing
 import resource
 import sys
 import threading
+import time
 from collections.abc import Callable
 from functools import partial
 from multiprocessing.connection import Connection
@@ -26,12 +27,16 @@ from typing import Any, Literal, cast
 
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.imaging import Limits, TransformResult, TransformSpec, transform
+from sightguard.telemetry.metrics import SANDBOX_RUNS, SANDBOX_SECONDS
+from sightguard.telemetry.tracing import span
 
 type TransformFn = Callable[[bytes, TransformSpec, Limits], TransformResult]
 type _Reply = tuple[Literal["ok"], Any] | tuple[Literal["error"], SightGuardError]
 
 _CONTEXT = multiprocessing.get_context("forkserver")
-_PRELOAD = ["sightguard.imaging"]
+# Children unpickle ``_child`` from this module: preloading it (and so Pillow via imaging, and the
+# telemetry imports) in the forkserver keeps them out of every child's start-up.
+_PRELOAD = ["sightguard.sandbox"]
 _CONTEXT.set_forkserver_preload(_PRELOAD)
 
 
@@ -84,7 +89,27 @@ class Sandbox:
         return self.call(partial(_with_spec, self.target, spec), data)
 
     def call[R](self, fn: Callable[[bytes, Limits], R], data: bytes) -> R:
-        """Run ``fn(data, limits)`` in a fresh limited child. ``fn`` must be picklable."""
+        """Run ``fn(data, limits)`` in a fresh limited child. ``fn`` must be picklable.
+
+        Traced as ``sandbox.run`` and counted by outcome: ``ok`` or the error code, so limit
+        kills (``resource_exhausted``) and saturation (``busy``) show on a dashboard.
+        """
+        started = time.perf_counter()
+        outcome = ErrorCode.INTERNAL.value
+        with span("sandbox.run", {"sightguard.input_bytes": len(data)}):
+            try:
+                result = self._call(fn, data)
+            except SightGuardError as err:
+                outcome = err.code.value
+                raise
+            else:
+                outcome = "ok"
+                return result
+            finally:
+                SANDBOX_RUNS.labels(outcome).inc()
+                SANDBOX_SECONDS.observe(time.perf_counter() - started)
+
+    def _call[R](self, fn: Callable[[bytes, Limits], R], data: bytes) -> R:
         if not self._slots.acquire(timeout=self.limits.queue_seconds):
             raise SightGuardError(ErrorCode.BUSY, "server is busy; retry later")
         try:

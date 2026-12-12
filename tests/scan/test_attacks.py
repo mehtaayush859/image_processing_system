@@ -79,6 +79,11 @@ def test_prepare_runs_in_the_sandbox() -> None:
     assert isinstance(result, Prepared)
     assert result.report.verdict is Verdict.QUARANTINED
     assert decode(result.normalized.image).format == "PNG"
+    # Timed in the child for the worker's trace (M9); quarantined, so never embedded.
+    ocr = [f"scan.ocr.{view.label}" for view in SETTINGS.views()]
+    assert sorted(stage.name for stage in result.stages) == sorted(
+        ["decode", "scan", "normalize", *ocr]
+    )
 
 
 def test_clean_upload_keeps_its_text_and_is_not_embedded_without_an_embedder() -> None:

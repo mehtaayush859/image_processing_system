@@ -6,8 +6,9 @@ nothing and records nothing. ``configure_tracing`` installs the SDK when both ar
 Rules that keep traces free of user content (SR-40):
 
 * attributes are IDs, hashes, counts, codes and durations; never text from images or users,
-* spans never record exception messages (``record_exception=False``); ``mark_error`` sets a
-  status of one error code instead,
+* spans never record exception messages: ``mark_error`` sets a status of one error code, and an
+  exception escaping a span adds only its code and class name (OpenTelemetry's own handling
+  would copy ``str(exc)`` into the status),
 * only W3C ``traceparent``/``tracestate`` are read or written (no baggage, which is free text),
 * an incoming context is a link unless explicitly trusted (``TelemetrySettings``).
 """
@@ -15,6 +16,8 @@ Rules that keep traces free of user content (SR-40):
 from __future__ import annotations
 
 import re
+import threading
+import weakref
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from typing import Final
@@ -26,13 +29,17 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from opentelemetry.util.types import AttributeValue
 
 from sightguard import __version__
+from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.telemetry.settings import TelemetrySettings
 from sightguard.telemetry.stages import Stage
 
 TRACER: Final = trace.get_tracer("sightguard", __version__)  # resolves once a provider is set
 TRACEPARENT_RE: Final = re.compile(r"00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
 ERROR_CODE_ATTRIBUTE: Final = "sightguard.error_code"
+ERROR_TYPE_ATTRIBUTE: Final = "error.type"
 _PROPAGATOR: Final = TraceContextTextMapPropagator()
+_MARKED: Final[weakref.WeakSet[Span]] = weakref.WeakSet()  # spans that already have an error code
+_MARKED_LOCK: Final = threading.Lock()
 
 type Attributes = Mapping[str, AttributeValue]
 
@@ -56,6 +63,31 @@ def configure_tracing(settings: TelemetrySettings, service: str) -> bool:
     return True
 
 
+@contextmanager
+def _started(
+    name: str,
+    *,
+    context: Context | None = None,
+    kind: SpanKind = SpanKind.INTERNAL,
+    links: Sequence[Link] = (),
+    attributes: Attributes | None = None,
+) -> Iterator[Span]:
+    with TRACER.start_as_current_span(
+        name,
+        context=context,
+        kind=kind,
+        links=links,
+        attributes=attributes,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as current:
+        try:
+            yield current
+        except Exception as exc:  # re-raised: only observed here
+            _escaped(current, exc)
+            raise
+
+
 def span(
     name: str,
     attributes: Attributes | None = None,
@@ -64,20 +96,30 @@ def span(
     links: Sequence[Link] = (),
 ) -> AbstractContextManager[Span]:
     """A child span of the current one; usable as ``with span(...) as s:``."""
-    return TRACER.start_as_current_span(
-        name,
-        kind=kind,
-        links=links,
-        attributes=attributes,
-        record_exception=False,
-        set_status_on_exception=True,
-    )
+    return _started(name, kind=kind, links=links, attributes=attributes)
 
 
 def mark_error(target: Span, code: str) -> None:
-    """Fail ``target`` with a bounded error code, never an exception message."""
+    """Fail ``target`` with a bounded error code, never an exception message.
+
+    The first code wins (as the SDK keeps the first error status): a later exception that
+    escapes the span does not replace the more specific code set here.
+    """
     target.set_attribute(ERROR_CODE_ATTRIBUTE, code)
     target.set_status(Status(StatusCode.ERROR, code))
+    if target.is_recording():
+        with _MARKED_LOCK:
+            _MARKED.add(target)
+
+
+def _escaped(target: Span, exc: Exception) -> None:
+    """Record an exception leaving ``target`` as its class name and error code."""
+    target.set_attribute(ERROR_TYPE_ATTRIBUTE, type(exc).__qualname__)
+    with _MARKED_LOCK:
+        marked = target in _MARKED
+    if not marked:
+        code = exc.code if isinstance(exc, SightGuardError) else ErrorCode.INTERNAL
+        mark_error(target, code.value)
 
 
 def _remote_context(carrier: Mapping[str, str]) -> Context:
@@ -101,14 +143,8 @@ def server_span(
     else:
         parent = Context()
         links = (Link(caller),) if caller.is_valid else ()
-    with TRACER.start_as_current_span(
-        name,
-        context=parent,
-        kind=SpanKind.SERVER,
-        links=links,
-        attributes=attributes,
-        record_exception=False,
-        set_status_on_exception=True,
+    with _started(
+        name, context=parent, kind=SpanKind.SERVER, links=links, attributes=attributes
     ) as current:
         yield current
 

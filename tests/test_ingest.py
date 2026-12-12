@@ -577,3 +577,25 @@ def test_queue_rows_refuse_forged_correlation_values(queue: Queue) -> None:
                 ),
                 (value, asset_id),
             )
+
+
+def test_sandbox_stages_are_replayed_into_the_job_trace(
+    queue: Queue, spans: InMemorySpanExporter
+) -> None:
+    asset_id = queue.submit()
+    while queue.work(preparer=preparers.timed):  # earlier tests may have left jobs queued
+        pass
+    finished = spans.get_finished_spans()
+    (job,) = [
+        s
+        for s in finished
+        if s.name == "ingest.job" and (s.attributes or {}).get("sightguard.asset_id") == asset_id
+    ]
+    children = {s.name: s for s in finished if s.parent == job.context}
+    assert set(children) == {"sandbox.run", "ingest.decode", "ingest.scan"}
+    scan = children["ingest.scan"]
+    (ocr,) = [s for s in finished if s.parent == scan.context]
+    assert ocr.name == "ingest.scan.ocr.native"
+    assert scan.start_time is not None
+    assert ocr.start_time is not None
+    assert scan.start_time <= ocr.start_time

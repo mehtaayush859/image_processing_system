@@ -55,7 +55,7 @@ from sightguard.storage.search import SearchIndexRepository
 from sightguard.telemetry.context import current_request_id, request_scope
 from sightguard.telemetry.metrics import INGEST_JOBS, INGEST_SECONDS
 from sightguard.telemetry.setup import start_telemetry
-from sightguard.telemetry.tracing import links_to, mark_error, span
+from sightguard.telemetry.tracing import links_to, mark_error, replay_stages, span
 
 type Preparer = Callable[[bytes, Limits], Prepared]
 
@@ -154,6 +154,7 @@ class IngestWorker:
         """Returns the outcome and, once the image was scanned, its risk score."""
         try:
             prepared = self.sandbox.call(self.preparer, self.blobs.incoming.get(job.asset_id))
+            replay_stages(prepared.stages)  # the child's decode/scan/embed/normalize timings
             result, report = prepared.normalized, prepared.report
             self.blobs.stored.put(job.asset_id, result.image)
         except SightGuardError as err:

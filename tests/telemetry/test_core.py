@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import SpanKind, StatusCode
 from pydantic import ValidationError
 
+from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import is_ulid
 from sightguard.logs import REDACTED, JsonFormatter, log_event
 from sightguard.telemetry import tracing
@@ -164,9 +165,38 @@ def test_errors_carry_a_code_never_the_exception_text(spans: InMemorySpanExporte
     work = named(spans.get_finished_spans(), "work")
     assert work.status.status_code is StatusCode.ERROR
     assert work.attributes is not None
-    assert work.attributes["sightguard.error_code"] == "not_found"
+    assert work.attributes["sightguard.error_code"] == "not_found"  # the first code wins
+    assert work.status.description == "not_found"
+    assert work.attributes["error.type"] == "RuntimeError"
     assert not work.events  # no recorded exception, so no message or stack trace
     assert "secret" not in str(work.to_json())
+
+
+@pytest.mark.parametrize(
+    ("raised", "code"),
+    [
+        (SightGuardError(ErrorCode.CORRUPT_IMAGE, "secret image text"), "corrupt_image"),
+        (ValueError("secret image text"), "internal"),
+    ],
+)
+def test_an_escaping_exception_leaves_its_code_and_type_not_its_message(
+    spans: InMemorySpanExporter, raised: Exception, code: str
+) -> None:
+    def fail() -> None:
+        with span("outer"), span("work"):
+            raise raised
+
+    with pytest.raises(type(raised)):
+        fail()
+    for name in ("work", "outer"):  # every span the exception leaves
+        current = named(spans.get_finished_spans(), name)
+        assert current.status.status_code is StatusCode.ERROR
+        assert current.status.description == code
+        assert current.attributes is not None
+        assert current.attributes["sightguard.error_code"] == code
+        assert current.attributes["error.type"] == type(raised).__qualname__
+        assert not current.events
+        assert "secret" not in current.to_json()
 
 
 def test_traceparent_round_trip_for_the_queue(spans: InMemorySpanExporter) -> None:
