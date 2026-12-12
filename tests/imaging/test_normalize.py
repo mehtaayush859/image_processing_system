@@ -9,10 +9,11 @@ import pytest
 from PIL import ExifTags, Image, PngImagePlugin
 
 from sightguard.errors import ErrorCode, SightGuardError
+from sightguard.evals.images import encode
 from sightguard.imaging import Limits, decode_upload, normalize
 from sightguard.imaging.pipeline import MAX_METADATA_VALUE, MAX_METADATA_VALUES
 from sightguard.sandbox import Sandbox
-from tests.images import decode, encode
+from tests.images import decode
 
 LIMITS = Limits()
 GPS: dict[int, object] = {

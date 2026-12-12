@@ -35,6 +35,7 @@ sightguard-grpc = "sightguard.api.grpc.server:main"
 sightguard-rest = "sightguard.api.rest.app:main"
 sightguard-worker = "sightguard.ingest:main"
 sightguard-mcp = "sightguard.mcp_server.server:main"
+sightguard-eval = "sightguard.evals.cli:main"
 
 [dependency-groups]
 dev = [

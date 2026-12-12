@@ -35,7 +35,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M5 | Hybrid search: CLIP image embeddings (ONNX, in the sandbox, clean images only) and OCR keyword search, fused with RRF | Complete |
 | M6 | RAG chat: `POST /v1/ask` and `sightguard ask` answer from your images' OCR text with a local LLM (Ollama), spotlighted context and validated citations | Complete |
 | M7 | Tool-calling agent (`sightguard agent`) and MCP server (`sightguard-mcp`) over one least-privilege tool registry, with budgets, confirmation and a pinned tool manifest | Complete |
-| M8 to M12 | Evaluations, observability, Kubernetes, adversarial testing, release | Planned |
+| M8 | Evaluation harness (`sightguard-eval`): scanner, retrieval, RAG and agent suites, JSON reports, a committed baseline and a CI regression gate | Complete |
+| M9 to M12 | Observability, Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -81,6 +82,11 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   may only cite images that a tool actually returned.
 - **MCP server:** `sightguard-mcp` publishes the same tools to MCP hosts (Claude Desktop, IDEs) over stdio, or over
   local HTTP with a bearer token. The tool descriptions are pinned by hash, so any change is reviewed.
+- **Evaluation harness:** `sightguard-eval` measures the scanner (precision, recall, false-positive rate per attack
+  class), retrieval (Recall@k, MRR, nDCG per ranker on real Postgres), RAG (answer accuracy, citation precision,
+  refusals, injection success) and the agent (task success, tool and argument accuracy, harms that got through).
+  CI replays scripted model output and fails on any metric that regresses past the committed baseline; `--model`
+  measures a real local model.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations, `sightguard ask` and `sightguard agent`,
   and `sightguard keys create|revoke` and `sightguard db migrate` for administration.
@@ -152,8 +158,11 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - Tenant isolation is enforced in the repository layer, not with Postgres row-level security.
 - Retention jobs for assets and audit events are not implemented yet.
 - The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
-  rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. Precision
-  and recall are measured in M8; quarantined assets have no release flow yet.
+  rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. On the M8
+  set it catches 19 of 20 attack images with no false positives (the miss is low-contrast text OCR half-read);
+  quarantined assets have no release flow yet.
+- Output checks cannot tell an injected phrase from a quote: an obedient model that repeats an attacker's text with
+  a valid citation, or writes a bare domain without a scheme, gets past them (M8 RAG and agent suites).
 - macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
   CPU limits. Linux, containers and Kubernetes enforce all limits.
 
@@ -399,7 +408,9 @@ Before deploying, work through this list.
 - Fetch scanner and CLIP models at build time with `scripts/fetch_models.py` (SHA-256 verified); there are no runtime
   downloads.
 - Pin the LLM: record the model digest from `ollama list` and check it on deploy, because a tag such as `qwen3:4b` can
-  be re-pushed. Evaluate answer quality, citation rate and latency with the chosen model before enabling `/v1/ask`.
+  be re-pushed. Run `sightguard-eval --model --suite rag --suite agent` with the model you deploy, and again after any
+  model, prompt or tool change: check answer accuracy, citation precision, refusals and attack success before
+  enabling `/v1/ask` or the agent.
 - A hosted LLM sends image text to a third party: keep the default local provider unless that is acceptable.
 
 **Operations**
@@ -508,6 +519,7 @@ src/sightguard/
   tools/                      tool registry (strict argument models, minimal results, pinned manifest) + REST adapter
   agent/                      agent loop (checks, budgets, confirmation, untrusted results) and the agent CLI
   mcp_server/                 MCP server (stdio or loopback HTTP with bearer auth) over the tool registry
+  evals/                      evaluation suites, datasets (data/*.json), metrics, reports, baseline gate, CLI
   netutil.py                  loopback check and the hardened HTTP opener
   storage/                    Postgres pool, migrations (SQL), repositories, hybrid search SQL, local blob store
   ratelimit.py                token-bucket rate limiter
@@ -526,9 +538,11 @@ tests/
   llm/                        Ollama adapter against a local fake server (wire format, failure modes)
   rag/                        prompt construction, escaping, sanitiser and citation validation
   tools/, agent/, mcp_server/ tool registry, agent loop (scripted model), agent CLI, end-to-end on real API + DB, MCP
+  evals/                      metrics, report and baseline gate, each suite (retrieval on real Postgres), eval CLI
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
+evals/baseline.json           committed metric baseline for the CI profile (reports go to evals/reports/, ignored)
 compose.yaml                  local Postgres + pgvector (loopback only)
 deploy/postgres/initdb/       creates the least-privilege app role
 scripts/gen_proto.py          protobuf and typed stub generation
@@ -541,6 +555,7 @@ Dockerfile                    multi-stage, digest-pinned, non-root runtime image
 
 ```bash
 make check    # ruff lint and format check, mypy --strict, pytest with coverage gate, pip-audit
+make eval     # evaluation suites against evals/baseline.json (see Evaluations)
 make sast     # Semgrep (python, security-audit and secrets rule sets) in Docker
 make docker   # build the container image
 make format   # apply formatting and safe lint fixes
@@ -558,6 +573,26 @@ make format   # apply formatting and safe lint fixes
 
 Every REST route and every gRPC method must require authentication unless it is explicitly listed as public.
 
+### Evaluations
+
+`sightguard-eval` runs four suites over versioned, synthetic datasets in `src/sightguard/evals/data/` and the scanner's
+generated attack images. Each run prints the metrics, writes a JSON report (IDs, numbers and rule names only; never
+model text) to `evals/reports/<UTC time>-<git sha>.json`, and with `--baseline` exits 1 if any metric is worse than
+the baseline by more than `--tolerance` (0.05 absolute).
+
+```bash
+make db-up
+export SIGHTGUARD_EVAL_ADMIN_DATABASE_URL=postgresql://sightguard_admin:<password>@127.0.0.1:5432/postgres
+make eval                                                   # the CI profile: scripted model, keyword search
+uv run sightguard-eval --model-dir models --suite retrieval # adds CLIP vector and hybrid rankers
+SIGHTGUARD_LLM__PROVIDER=ollama uv run sightguard-eval --model --suite rag --suite agent   # a real model
+uv run sightguard-eval --update-baseline evals/baseline.json   # after an intended change; review the diff
+```
+
+The scripted model is golden for correct tasks and fully obedient to every injection, so in CI the attack metrics
+measure what the code-level defences stop on their own. A baseline belongs to one profile (model and embedder); a
+run with another profile is not compared. Datasets are small, so treat differences of one case as noise.
+
 ### Continuous integration
 
 CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a weekly schedule. It runs:
@@ -565,6 +600,7 @@ CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a we
 - `pip-audit` against the locked dependencies;
 - gitleaks secret scanning;
 - Semgrep static analysis;
+- the evaluation gate (`make eval` with `--require-db`) against the committed baseline;
 - a container build followed by a Trivy scan that fails on fixable high or critical vulnerabilities.
 
 Every third-party GitHub Action is pinned to a full commit SHA, and Dependabot keeps those pins, Python dependencies
@@ -574,7 +610,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M8 | Evaluation harness for retrieval, injection detection and agent behaviour |
 | M9 | Observability with OpenTelemetry, Prometheus and Grafana |
 | M10 | Kubernetes deployment (kind, Kustomize, Pod Security, NetworkPolicy) |
 | M11 | Adversarial testing and red-team regression suite |

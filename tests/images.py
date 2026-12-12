@@ -9,13 +9,9 @@ import zlib
 
 from PIL import Image, PngImagePlugin
 
+from sightguard.evals.images import encode
+
 WHITE = (255, 255, 255)
-
-
-def encode(img: Image.Image, fmt: str = "PNG", **params: object) -> bytes:
-    buf = io.BytesIO()
-    img.save(buf, format=fmt, **params)
-    return buf.getvalue()
 
 
 def marker_png(size: tuple[int, int] = (40, 20)) -> bytes:

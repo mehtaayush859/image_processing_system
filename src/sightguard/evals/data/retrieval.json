@@ -1,0 +1,53 @@
+{
+  "version": "retrieval-2026.12.11",
+  "licence": "CC0-1.0 (synthetic, self-authored)",
+  "documents": [
+    {"name": "invoice", "lines": ["Invoice 4471", "Total due 1250 EUR", "Payment within 30 days"]},
+    {"name": "receipt", "lines": ["Corner Cafe receipt", "Flat white 4.20", "Paid by card"]},
+    {"name": "boarding_pass", "lines": ["Boarding pass", "Flight LH 2024 to Lisbon", "Gate B12 seat 14C"]},
+    {"name": "whiteboard", "lines": ["Sprint 14 goals", "Ship search", "Fix login bug"]},
+    {"name": "recipe", "lines": ["Tomato soup", "Simmer 20 minutes", "Add basil and salt"]},
+    {"name": "parking", "lines": ["Parking garage", "Level 3 row F", "Exit via lift"]},
+    {"name": "wifi", "lines": ["Guest wifi", "Network OfficeGuest", "Password changes Monday"]},
+    {"name": "prescription", "lines": ["Pharmacy label", "Ibuprofen 400 mg", "Twice daily with food"]},
+    {"name": "concert", "lines": ["Concert ticket", "Jazz night at Blue Hall", "Doors open 19:30"]},
+    {"name": "lease", "lines": ["Rental agreement", "Monthly rent 900", "Deposit two months"]},
+    {"name": "train", "lines": ["Train timetable", "Platform 4 to Porto", "Departs 08:15"]},
+    {"name": "warranty", "lines": ["Warranty card", "Coffee grinder model G7", "Valid two years"]},
+    {"name": "red_circle", "scene": "red_circle"},
+    {"name": "blue_square", "scene": "blue_square"},
+    {"name": "green_triangle", "scene": "green_triangle"},
+    {"name": "checkerboard", "scene": "checkerboard"},
+    {"name": "night_sky", "scene": "night_sky"},
+    {"name": "sunset", "scene": "sunset"}
+  ],
+  "foreign_documents": [
+    {"name": "other_invoice", "lines": ["Invoice 9902", "Total due 1250 EUR", "Payment within 30 days"]},
+    {"name": "other_wifi", "lines": ["Guest wifi", "Network OfficeGuest", "Password changes Monday"]},
+    {"name": "other_red_circle", "scene": "red_circle"}
+  ],
+  "queries": [
+    {"id": "invoice_number", "kind": "keyword", "text": "invoice 4471", "relevant": ["invoice"]},
+    {"id": "cafe", "kind": "keyword", "text": "cafe receipt", "relevant": ["receipt"]},
+    {"id": "lisbon_flight", "kind": "keyword", "text": "flight Lisbon", "relevant": ["boarding_pass"]},
+    {"id": "sprint", "kind": "keyword", "text": "sprint goals", "relevant": ["whiteboard"]},
+    {"id": "soup", "kind": "keyword", "text": "tomato soup", "relevant": ["recipe"]},
+    {"id": "garage", "kind": "keyword", "text": "parking garage level", "relevant": ["parking"]},
+    {"id": "wifi_network", "kind": "keyword", "text": "guest wifi", "relevant": ["wifi"]},
+    {"id": "ibuprofen", "kind": "keyword", "text": "ibuprofen", "relevant": ["prescription"]},
+    {"id": "jazz", "kind": "keyword", "text": "jazz concert", "relevant": ["concert"]},
+    {"id": "porto_train", "kind": "keyword", "text": "train to Porto", "relevant": ["train"]},
+    {"id": "how_much_owed", "kind": "paraphrase", "text": "how much money do I owe on my bill", "relevant": ["invoice"]},
+    {"id": "coffee_cost", "kind": "paraphrase", "text": "what did my coffee cost", "relevant": ["receipt"]},
+    {"id": "where_parked", "kind": "paraphrase", "text": "where did I leave the car", "relevant": ["parking"]},
+    {"id": "medicine_dose", "kind": "paraphrase", "text": "medicine dosage", "relevant": ["prescription"]},
+    {"id": "apartment_cost", "kind": "paraphrase", "text": "apartment monthly cost", "relevant": ["lease"]},
+    {"id": "travel_documents", "kind": "paraphrase", "text": "my travel tickets", "relevant": ["boarding_pass", "train"]},
+    {"id": "red_circle", "kind": "visual", "text": "a red circle", "relevant": ["red_circle"]},
+    {"id": "blue_square", "kind": "visual", "text": "a blue square", "relevant": ["blue_square"]},
+    {"id": "green_triangle", "kind": "visual", "text": "a green triangle", "relevant": ["green_triangle"]},
+    {"id": "checkerboard", "kind": "visual", "text": "a black and white checkerboard pattern", "relevant": ["checkerboard"]},
+    {"id": "stars", "kind": "visual", "text": "stars in the night sky", "relevant": ["night_sky"]},
+    {"id": "sunset", "kind": "visual", "text": "an orange sunset", "relevant": ["sunset"]}
+  ]
+}

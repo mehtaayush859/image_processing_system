@@ -49,6 +49,37 @@ jobs:
       - run: make test
       - run: make audit
 
+  eval:
+    name: evaluation gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7
+        env:
+          POSTGRES_USER: ci_admin
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_admin"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      SIGHTGUARD_EVAL_ADMIN_DATABASE_URL: postgresql://ci_admin:ci-only-password@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv sync --frozen
+      # Scripted model, keyword search: offline and deterministic. Fails on a metric regression
+      # (exit 1) and on a missing database (--require-db), so the suite can never skip silently.
+      - run: make eval EVAL_ARGS="--baseline evals/baseline.json --require-db"
+
   secrets:
     name: secret scan
     runs-on: ubuntu-latest
