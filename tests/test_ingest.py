@@ -7,19 +7,24 @@ the worker role's least privilege.
 
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
 import pytest
-from psycopg import errors
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanKind, StatusCode
+from prometheus_client import REGISTRY
+from psycopg import errors, sql
 from pydantic import SecretStr, ValidationError
 
 from sightguard.config import IngestSettings, WorkerLimits, WorkerSettings
 from sightguard.errors import ErrorCode, SightGuardError
-from sightguard.ids import new_ulid
+from sightguard.ids import is_ulid, new_ulid
 from sightguard.imaging import Limits
 from sightguard.ingest import (
     INJECTION_SUSPECTED,
@@ -43,9 +48,12 @@ from sightguard.storage.repositories import (
     OwnerRepository,
     ScanReportRepository,
 )
+from sightguard.telemetry.context import request_scope
+from sightguard.telemetry.tracing import span
 from tests import preparers
 from tests.conftest import PgUrls
 from tests.images import text_png, unique_png
+from tests.spans import named
 
 LIMITS = Limits(wall_seconds=10.0)
 FAST = IngestSettings(poll_seconds=0.05, retry_base_seconds=0.0)
@@ -236,7 +244,8 @@ def test_permanent_error_rejects_without_retry(
 def test_reaper_rejects_a_job_that_crashed_on_every_attempt(
     app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
 ) -> None:
-    asset_id = submit(app_db, blobs, owner)
+    with request_scope() as request_id:
+        asset_id = submit(app_db, blobs, owner)
     for _ in range(FAST.max_attempts):  # three claims, three "crashes"
         with worker_db.transaction() as conn:
             assert JobRepository(conn).claim(lease_seconds=60, max_attempts=3) is not None
@@ -247,6 +256,7 @@ def test_reaper_rejects_a_job_that_crashed_on_every_attempt(
     assert (record.status, record.status_reason) == ("rejected", PROCESSING_FAILED)
     assert job_row(admin, asset_id) == ("failed", 3, "lease_expired", False)
     assert ingest_audits(admin, asset_id) == [PROCESSING_FAILED]
+    assert audit_request_ids(admin, asset_id) == [request_id]  # reaped outside any request
     with pytest.raises(SightGuardError):
         blobs.incoming.get(asset_id)
 
@@ -464,3 +474,106 @@ def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> No
 def test_worker_role_is_least_privilege(worker_db: Database, statement: str) -> None:
     with pytest.raises(errors.InsufficientPrivilege), worker_db.transaction() as conn:
         conn.execute(statement.encode())
+
+
+# --- correlation (M9) -----------------------------------------------------------------------
+
+
+def audit_request_ids(admin: psycopg.Connection, asset_id: str) -> list[str | None]:
+    rows = admin.execute(
+        "SELECT request_id FROM audit_events WHERE asset_id = %s AND transport = 'worker'",
+        (asset_id,),
+    ).fetchall()
+    return [request_id for (request_id,) in rows]
+
+
+@dataclass(frozen=True)
+class Queue:
+    """Both ends of the queue: the API's connection and the worker's."""
+
+    app_db: Database
+    worker_db: Database
+    blobs: AssetBlobs
+    owner: str
+    admin: psycopg.Connection
+
+    def submit(self) -> str:
+        return submit(self.app_db, self.blobs, self.owner)
+
+    def work(self, settings: IngestSettings = FAST, preparer: Preparer = preparers.clean) -> bool:
+        return make_worker(self.worker_db, self.blobs, settings, preparer).run_once()
+
+
+@pytest.fixture
+def queue(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, owner: str, admin: psycopg.Connection
+) -> Queue:
+    return Queue(app_db, worker_db, blobs, owner, admin)
+
+
+def test_the_upload_request_follows_its_job_into_the_worker(
+    queue: Queue, spans: InMemorySpanExporter, caplog: pytest.LogCaptureFixture
+) -> None:
+    with request_scope() as request_id, span("upload") as upload:
+        asset_id = queue.submit()
+    with caplog.at_level("INFO"):
+        assert queue.work()
+
+    job = named(spans.get_finished_spans(), "ingest.job")
+    assert job.kind is SpanKind.CONSUMER
+    assert job.parent is None  # a new trace: the upload's span ended long ago
+    assert job.context.trace_id != upload.get_span_context().trace_id
+    uploaded = upload.get_span_context()
+    linked = [(link.context.trace_id, link.context.span_id) for link in job.links]
+    assert linked == [(uploaded.trace_id, uploaded.span_id)]
+    assert job.attributes is not None
+    assert job.attributes["sightguard.outcome"] == "ok"
+    assert job.status.status_code is not StatusCode.ERROR
+    assert audit_request_ids(queue.admin, asset_id) == [request_id]
+    logged = [json.loads(JsonFormatter().format(r)) for r in caplog.records]
+    (ingest,) = [r for r in logged if r["event"] == "ingest"]
+    assert ingest["request_id"] == request_id
+    assert ingest["trace_id"] == format(job.context.trace_id, "032x")
+
+
+def test_a_job_queued_outside_a_request_gets_its_own_request_id(
+    queue: Queue, spans: InMemorySpanExporter
+) -> None:
+    asset_id = queue.submit()  # e.g. queued before M9
+    assert queue.admin.execute(
+        "SELECT request_id, traceparent FROM ingest_jobs WHERE asset_id = %s", (asset_id,)
+    ).fetchone() == (None, None)
+    assert queue.work()
+    (request_id,) = audit_request_ids(queue.admin, asset_id)
+    assert request_id is not None
+    assert is_ulid(request_id)
+    assert named(spans.get_finished_spans(), "ingest.job").links == ()
+
+
+def test_a_failed_job_is_an_error_span_and_counted(
+    queue: Queue, spans: InMemorySpanExporter
+) -> None:
+    def count() -> float:
+        labels = {"outcome": PROCESSING_FAILED}
+        return REGISTRY.get_sample_value("sightguard_ingest_jobs_total", labels) or 0.0
+
+    before = count()
+    queue.submit()
+    assert queue.work(FAST.model_copy(update={"max_attempts": 1}), unavailable)
+    job = named(spans.get_finished_spans(), "ingest.job")
+    assert job.status.status_code is StatusCode.ERROR
+    assert job.attributes is not None
+    assert job.attributes["sightguard.error_code"] == PROCESSING_FAILED
+    assert count() == before + 1
+
+
+def test_queue_rows_refuse_forged_correlation_values(queue: Queue) -> None:
+    asset_id = queue.submit()
+    for column, value in (("request_id", "forged"), ("traceparent", "00-zz")):
+        with pytest.raises(errors.CheckViolation):
+            queue.admin.execute(
+                sql.SQL("UPDATE ingest_jobs SET {} = %s WHERE asset_id = %s").format(
+                    sql.Identifier(column)
+                ),
+                (value, asset_id),
+            )

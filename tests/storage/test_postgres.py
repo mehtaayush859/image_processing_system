@@ -27,6 +27,7 @@ from sightguard.storage.repositories import (
     ReadyAsset,
     ScanReportRepository,
 )
+from sightguard.telemetry.context import request_scope
 from tests.conftest import PgUrls
 
 PEPPER = "p" * 32
@@ -156,14 +157,16 @@ def test_audit_log_is_append_only_even_for_the_owner(
 
 
 def test_audit_insert_round_trip(app_db: Database, admin: psycopg.Connection) -> None:
-    event = AuditEvent(
-        "asset.read", "not_found", "rest", "abcdefabcdef", new_ulid(), new_ulid(), "::1"
-    )
+    with request_scope():  # the event takes the current request ID (M9)
+        event = AuditEvent(
+            "asset.read", "not_found", "rest", "abcdefabcdef", new_ulid(), new_ulid(), "::1"
+        )
+    assert event.request_id is not None
     with app_db.transaction() as conn:
         event_id = AuditRepository(conn).insert(event)
     row = admin.execute(
-        "SELECT action, outcome, transport, key_id, owner_id, asset_id, host(client_ip) "
-        "FROM audit_events WHERE id = %s",
+        "SELECT action, outcome, transport, key_id, owner_id, asset_id, host(client_ip), "
+        "request_id FROM audit_events WHERE id = %s",
         (event_id,),
     ).fetchone()
     assert row == (
@@ -174,7 +177,13 @@ def test_audit_insert_round_trip(app_db: Database, admin: psycopg.Connection) ->
         event.owner_id,
         event.asset_id,
         "::1",
+        event.request_id,
     )
+
+
+def test_audit_request_id_must_be_a_ulid(app_db: Database) -> None:
+    with pytest.raises(errors.CheckViolation), app_db.transaction() as conn:
+        AuditRepository(conn).insert(AuditEvent("test.event", "ok", "cli", request_id="forged"))
 
 
 # --- keys -----------------------------------------------------------------------------------

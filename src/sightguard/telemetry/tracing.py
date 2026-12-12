@@ -56,10 +56,21 @@ def configure_tracing(settings: TelemetrySettings, service: str) -> bool:
     return True
 
 
-def span(name: str, attributes: Attributes | None = None) -> AbstractContextManager[Span]:
+def span(
+    name: str,
+    attributes: Attributes | None = None,
+    *,
+    kind: SpanKind = SpanKind.INTERNAL,
+    links: Sequence[Link] = (),
+) -> AbstractContextManager[Span]:
     """A child span of the current one; usable as ``with span(...) as s:``."""
     return TRACER.start_as_current_span(
-        name, attributes=attributes, record_exception=False, set_status_on_exception=True
+        name,
+        kind=kind,
+        links=links,
+        attributes=attributes,
+        record_exception=False,
+        set_status_on_exception=True,
     )
 
 
