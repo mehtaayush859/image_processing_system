@@ -36,6 +36,7 @@ from sightguard.rag.settings import RagSettings
 from sightguard.ratelimit import RateLimits
 from sightguard.scan.settings import ScanSettings
 from sightguard.search.settings import SearchSettings
+from sightguard.telemetry.settings import TelemetrySettings
 
 
 def _host_of(bind: str) -> str:
@@ -79,6 +80,7 @@ class WorkerSettings(BaseSettings):
     ingest: IngestSettings = Field(default_factory=IngestSettings)
     scan: ScanSettings = Field(default_factory=ScanSettings)
     search: SearchSettings = Field(default_factory=SearchSettings)
+    telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
 
     @model_validator(mode="after")
     def _lease_outlives_a_job(self) -> Self:
@@ -112,6 +114,7 @@ class Settings(BaseSettings):
     search: SearchSettings = Field(default_factory=SearchSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
     rag: RagSettings = Field(default_factory=RagSettings)
+    telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
 
     @property
     def tls(self) -> tuple[Path, Path] | None:

@@ -19,6 +19,7 @@ from google.protobuf.message import DecodeError
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 
 from sightguard.api.errors import GRPC_STATUS
+from sightguard.api.grpc.telemetry import TelemetryInterceptor
 from sightguard.auth import Principal, Scope
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
@@ -34,6 +35,7 @@ from sightguard.imaging import (
 )
 from sightguard.logs import configure_logging, log_event
 from sightguard.service import ImageService
+from sightguard.telemetry.setup import start_telemetry
 from sightguard.v1 import image_service_pb2 as pb
 from sightguard.v1 import image_service_pb2_grpc as pb_grpc
 
@@ -186,7 +188,14 @@ def create_server(
     ]
     server = grpc.server(
         ThreadPoolExecutor(max_workers=limits.max_concurrency * 2),
-        interceptors=[AuthInterceptor(svc)],
+        interceptors=[
+            # First, so it wraps the auth interceptor's handler, refusals included.
+            TelemetryInterceptor(
+                {*METHOD_SCOPES, *PUBLIC_METHODS},
+                trust_incoming_context=settings.telemetry.trust_incoming_context,
+            ),
+            AuthInterceptor(svc),
+        ],
         options=options,
         maximum_concurrent_rpcs=limits.max_concurrency * 8,
     )
@@ -209,6 +218,7 @@ def create_server(
 def main() -> None:
     configure_logging()
     settings = Settings()  # type: ignore[call-arg]  # values come from the environment
+    start_telemetry(settings.telemetry, "sightguard-grpc")
     service = ImageService(settings)
     server, port = create_server(settings, service)
     server.start()

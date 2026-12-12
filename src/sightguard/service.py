@@ -30,6 +30,7 @@ from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import check_current
 from sightguard.storage.repositories import AuditEvent, KeyRepository
+from sightguard.telemetry.metrics import AUTH_DENIED, RATE_LIMITED
 
 UNKNOWN_CLIENT = "unknown"
 
@@ -94,6 +95,7 @@ class ImageService:
             limiter.acquire(key)
         except RateLimitedError:
             log_event("rate_limited", logging.WARNING, transport=transport, limit=kind)
+            RATE_LIMITED.labels(transport, kind).inc()
             raise
 
     def authorize(
@@ -111,6 +113,7 @@ class ImageService:
             principal.require(scope)
         except SightGuardError as err:
             log_event("auth_denied", logging.WARNING, transport=transport, code=err.code)
+            AUTH_DENIED.labels(transport, err.code.value).inc()
             if self.assets is not None and err.code is not ErrorCode.UNAVAILABLE:
                 self.assets.record(
                     AuditEvent(

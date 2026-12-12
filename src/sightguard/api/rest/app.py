@@ -38,6 +38,7 @@ from sightguard.api.rest.schemas import (
     TransformOut,
     TransformSpecIn,
 )
+from sightguard.api.rest.telemetry import TelemetryMiddleware
 from sightguard.assets import AssetService, Caller
 from sightguard.auth import Principal
 from sightguard.auth import Scope as KeyScope
@@ -48,6 +49,7 @@ from sightguard.rag.service import RagService
 from sightguard.search.service import SearchRequest, SearchService
 from sightguard.service import ImageService
 from sightguard.storage.repositories import AssetRecord
+from sightguard.telemetry.setup import start_telemetry
 
 TRANSPORT: Final = "rest"
 PUBLIC_PATHS: Final = frozenset({"/healthz", "/openapi.json", "/docs", "/docs/oauth2-redirect"})
@@ -310,12 +312,31 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
         if service is None:  # close only what this app created
             svc.close()
 
-    app = FastAPI(title="SightGuard", version=__version__, redoc_url=None, lifespan=lifespan)
+    app = FastAPI(
+        title="SightGuard",
+        version=__version__,
+        redoc_url=None,
+        lifespan=lifespan,
+        # FastAPI's native telemetry (0.165) records raw paths and query strings, trusts any
+        # incoming trace context (baggage included) and logs exception messages; its operation
+        # spans need its server span. TelemetryMiddleware replaces all of it (SR-40).
+        telemetry={
+            "tracing": False,
+            "metrics": False,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+        },
+    )
     app.state.service = svc
     app.state.assets = svc.assets
     app.state.search = svc.search
     app.state.rag = svc.rag
     app.add_middleware(BodyLimitMiddleware, max_body=settings.limits.max_bytes + MULTIPART_OVERHEAD)
+    # Added last, so it runs first: it also covers requests the body limit refuses.
+    app.add_middleware(
+        TelemetryMiddleware, trust_incoming_context=settings.telemetry.trust_incoming_context
+    )
 
     @app.exception_handler(SightGuardError)
     async def _domain_error(_: Request, exc: SightGuardError) -> JSONResponse:
@@ -369,6 +390,7 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
 def main() -> None:
     configure_logging()
     settings = Settings()  # type: ignore[call-arg]  # values come from the environment
+    start_telemetry(settings.telemetry, "sightguard-rest")
     tls = settings.tls
     uvicorn.run(
         create_app(settings),
@@ -378,5 +400,6 @@ def main() -> None:
         ssl_keyfile=tls[1] if tls else None,
         server_header=False,
         proxy_headers=False,
+        access_log=False,  # TelemetryMiddleware logs each request as JSON, with its request ID
         limit_concurrency=settings.limits.max_concurrency * 8,
     )
