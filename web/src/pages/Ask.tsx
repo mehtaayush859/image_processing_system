@@ -8,8 +8,8 @@ import { Alert, ErrorAlert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { TextArea } from "@/components/ui/Field";
+import { isUlid } from "@/lib/ids";
 
-const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const MAX = 500;
 
 function notEnabled(error: unknown): boolean {
@@ -75,7 +75,7 @@ export function Ask() {
                 <>
                   {" · Sources: "}
                   {answer.citations
-                    .filter((id) => ULID.test(id))
+                    .filter((id) => isUlid(id))
                     .map((id, i) => (
                       <span key={id}>
                         {i > 0 && ", "}

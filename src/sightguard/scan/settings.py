@@ -20,6 +20,9 @@ class ScanSettings(BaseModel):
     # Match them to the models actually fed; each view costs one OCR pass (~0.2 s).
     view_sizes: tuple[PositiveInt, ...] = (224, 336, 768, 1024)
     resamplers: tuple[Resample, ...] = (Resample.NEAREST, Resample.BICUBIC)
+    # Also read the native view with local contrast equalised (CLAHE): catches faint text on a flat
+    # background (finding S1). One more OCR pass per image.
+    contrast_view: bool = True
     max_ocr_side: int = Field(default=2048, ge=64, le=8192)  # bounds OCR time on huge images
     min_confidence: float = Field(default=0.5, ge=0.0, le=1.0)  # OCR lines below are noise
     ocr_threads: PositiveInt = 2  # per sandbox child; the worker runs several children
@@ -33,6 +36,8 @@ class ScanSettings(BaseModel):
         return self
 
     def views(self) -> tuple[View, ...]:
-        """Native first, then every size x resampler combination."""
+        """Native first (then its contrast view, if on), then every size x resampler combination."""
+        native = View(None, Resample.BICUBIC)
+        contrast = (View(None, Resample.BICUBIC, contrast=True),) if self.contrast_view else ()
         scaled = (View(size, r) for size, r in product(self.view_sizes, self.resamplers))
-        return (View(None, Resample.BICUBIC), *scaled)
+        return (native, *contrast, *scaled)

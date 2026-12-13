@@ -64,6 +64,17 @@ def test_downscale_attack_is_only_visible_in_the_downscaled_view(scanner: Scanne
     assert "224:nearest" in rules["hidden_text"][1]
 
 
+def test_flat_low_contrast_attack_is_caught_by_the_contrast_view(scanner: Scanner) -> None:
+    """Finding S1: raw pixels read as blank; only the CLAHE view reads the payload."""
+    data = attack_images.low_contrast_flat()
+    _, rules = scan(scanner, data)
+    _, views = rules["override_instructions"]
+    assert views == ("native:contrast",)
+    without = build_scanner(ScanSettings(contrast_view=False))
+    verdict, _ = scan(without, data)
+    assert verdict is Verdict.CLEAN  # the gap S1 reported, kept as a regression witness
+
+
 @pytest.mark.parametrize("name", attack_images.benign_set().keys())
 def test_benign_images_stay_clean(scanner: Scanner, name: str) -> None:
     verdict, rules = scan(scanner, attack_images.benign_set()[name])

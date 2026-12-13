@@ -210,3 +210,21 @@ class UserKeyRepository:
             (key_id, owner_id),
         )
         return cur.rowcount == 1
+
+
+@dataclass(frozen=True, slots=True)
+class PurgedCredentials:
+    login_tokens: int
+    sessions: int
+
+
+def purge_expired_credentials(conn: psycopg.Connection) -> PurgedCredentials:
+    """Delete login tokens and sessions past their expiry; returns how many of each went.
+
+    Run by the ingest worker's role, which can see ``expires_at`` and nothing else in either
+    table (migration 0008). An expired row is already refused at sign-in, so this only keeps the
+    tables small and the hashes from lingering.
+    """
+    tokens = conn.execute("DELETE FROM login_tokens WHERE expires_at < now()").rowcount
+    sessions = conn.execute("DELETE FROM sessions WHERE expires_at < now()").rowcount
+    return PurgedCredentials(login_tokens=tokens, sessions=sessions)

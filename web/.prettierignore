@@ -4,3 +4,5 @@ node_modules
 src/api/schema.d.ts
 openapi.json
 package-lock.json
+test-results
+.playwright-browsers

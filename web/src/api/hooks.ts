@@ -1,11 +1,15 @@
 /** Server state as React Query hooks: one place for keys, polling and cache updates. */
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
+  skipToken,
   type QueryClient,
 } from "@tanstack/react-query";
+
+import { pngFromBase64, type TransformSpec } from "@/lib/transform";
 import {
   api,
   rawFetch,
@@ -16,6 +20,7 @@ import {
   type Me,
   type NewKey,
   type SearchBody,
+  type TransformOut,
 } from "./client";
 import { ApiError } from "./errors";
 
@@ -25,6 +30,7 @@ export const keys = {
   asset: (id: string) => ["assets", id] as const,
   scan: (id: string) => ["assets", id, "scan"] as const,
   apiKeys: ["api-keys"] as const,
+  search: (body: SearchBody | null) => ["search", body] as const,
 };
 
 export const PAGE_SIZE = 24;
@@ -166,11 +172,51 @@ export function useAssetImage(asset: Asset | undefined) {
   });
 }
 
+// --- tools -------------------------------------------------------------------------------------
+
+export interface TransformResult {
+  image: Blob;
+  thumbnail: Blob | null;
+  width: number;
+  height: number;
+}
+
+/** Transform image bytes on the server (stateless: nothing is stored in the library). */
+export function useTransform() {
+  return useMutation({
+    mutationFn: async ({
+      source,
+      spec,
+    }: {
+      source: Blob;
+      spec: TransformSpec;
+    }): Promise<TransformResult> => {
+      const form = new FormData();
+      form.append("image", source, "image");
+      form.append("spec", JSON.stringify(spec));
+      const response = await rawFetch("/v1/transform", { method: "POST", body: form });
+      const out = (await response.json()) as TransformOut;
+      return {
+        image: pngFromBase64(out.image),
+        thumbnail: out.thumbnail ? pngFromBase64(out.thumbnail) : null,
+        width: out.width,
+        height: out.height,
+      };
+    },
+  });
+}
+
 // --- search and ask -----------------------------------------------------------------------------
 
-export function useSearch() {
-  return useMutation({
-    mutationFn: (body: SearchBody) => unwrap(api.POST("/v1/search", { body })),
+/**
+ * Search as a query keyed by its request: Back and Forward reuse results, and "show more" keeps
+ * the current ones on screen while the longer list loads. Off while there is nothing to search.
+ */
+export function useSearch(body: SearchBody | null) {
+  return useQuery({
+    queryKey: keys.search(body),
+    queryFn: body ? () => unwrap(api.POST("/v1/search", { body })) : skipToken,
+    placeholderData: keepPreviousData,
   });
 }
 

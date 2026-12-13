@@ -8,19 +8,14 @@ database tests are skipped locally and fail in CI, so they can never be skipped 
 from __future__ import annotations
 
 import os
-import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-import psycopg
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
 from sightguard.logs import LOGGER
-from sightguard.storage.db import APP_ROLE, WORKER_ROLE
-from sightguard.storage.scratch import scratch_database
+from sightguard.storage.scratch import scratch_database, scratch_logins
 from tests import spans as span_support
 
 span_support.install()
@@ -58,24 +53,5 @@ def pg() -> Iterator[PgUrls]:
         if os.environ.get("CI"):
             pytest.fail(f"{ADMIN_URL_ENV} must be set in CI")
         pytest.skip(f"{ADMIN_URL_ENV} not set (run: docker compose up -d --wait db)")
-    suffix = secrets.token_hex(4)
-    logins = {APP_ROLE: f"sg_test_app_{suffix}", WORKER_ROLE: f"sg_test_worker_{suffix}"}
-    password = secrets.token_hex(16)
-    with scratch_database(base, "sightguard_test") as admin:
-        try:
-            with psycopg.connect(admin) as conn:
-                for role, login in logins.items():
-                    conn.execute(
-                        sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE {}").format(
-                            sql.Identifier(login), sql.Literal(password), sql.Identifier(role)
-                        )
-                    )
-            urls = {
-                role: make_conninfo(admin, user=login, password=password)
-                for role, login in logins.items()
-            }
-            yield PgUrls(admin, urls[APP_ROLE], urls[WORKER_ROLE])
-        finally:
-            with psycopg.connect(base, autocommit=True) as conn:
-                for login in logins.values():
-                    conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(login)))
+    with scratch_database(base, "sightguard_test") as admin, scratch_logins(base, admin) as logins:
+        yield PgUrls(admin, logins.app, logins.worker)

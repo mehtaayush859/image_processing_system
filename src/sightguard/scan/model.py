@@ -34,14 +34,25 @@ class Verdict(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class View:
-    """One way a model might receive the image: native, or fitted into a square of ``max_side``."""
+    """One way a model might receive the image: native, or fitted into a square of ``max_side``.
+
+    ``contrast`` marks the native view with its local contrast equalised (S1): it reads faint text
+    a model can still pick up but a human reviewer, and OCR on the raw pixels, miss.
+    """
 
     max_side: int | None  # None: native size (capped by ScanSettings.max_ocr_side)
     resample: Resample
+    contrast: bool = False
+
+    def __post_init__(self) -> None:
+        if self.contrast and self.max_side is not None:
+            raise ValueError("the contrast view is a native-size view")
 
     @property
     def label(self) -> str:
-        return "native" if self.max_side is None else f"{self.max_side}:{self.resample}"
+        if self.max_side is None:
+            return "native:contrast" if self.contrast else "native"
+        return f"{self.max_side}:{self.resample}"
 
 
 @dataclass(frozen=True, slots=True)

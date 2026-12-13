@@ -53,6 +53,8 @@ class IngestSettings(BaseModel):
     lease_seconds: PositiveInt = 120  # a crashed worker's job is retried after this
     max_attempts: PositiveInt = 3  # N5; counted at claim, so crashes count too
     retry_base_seconds: NonNegativeFloat = 5.0  # backoff: base * 2^(attempt - 1)
+    # How often expired sign-in tokens and sessions are deleted; 0 turns the purge off.
+    purge_interval_seconds: NonNegativeFloat = 3600.0
 
 
 # The worker's sandbox loads OCR (and optionally classifier) runtimes, whose libraries and thread

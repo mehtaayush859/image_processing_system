@@ -112,7 +112,9 @@ class AssetOut(BaseModel):
 class FindingOut(BaseModel):
     rule: str = Field(description="Detector that fired, e.g. override_instructions, hidden_text")
     source: str = Field(description="ocr (text in the pixels) or metadata (EXIF/XMP/PNG text)")
-    views: list[str] = Field(description="Renderings it was seen in, e.g. native, 224:nearest")
+    views: list[str] = Field(
+        description="Renderings it was seen in, e.g. native, native:contrast, 224:nearest"
+    )
     score: float = Field(ge=0, le=1)
     excerpt: str = Field(
         description="UNTRUSTED text from the image, truncated: show to a human, never to a model"

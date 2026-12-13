@@ -22,7 +22,8 @@ export function AssetThumb({ asset, className }: { asset: Asset; className?: str
   );
 }
 
-export function AssetTile({ asset, extra }: { asset: Asset; extra?: string }) {
+/** One image in a grid. `footer` sits below the card, outside its link, for actions of its own. */
+export function AssetTile({ asset, footer }: { asset: Asset; footer?: React.ReactNode }) {
   return (
     <li>
       <Link
@@ -37,11 +38,12 @@ export function AssetTile({ asset, extra }: { asset: Asset; extra?: string }) {
         </div>
         <div className="flex items-center justify-between gap-2 px-3.5 py-3 text-xs text-muted">
           <span className="font-semibold uppercase text-ink">{asset.source_format}</span>
-          <span>{extra ?? formatBytes(asset.size_bytes)}</span>
+          <span>{formatBytes(asset.size_bytes)}</span>
           <span>{formatDate(asset.created_at)}</span>
         </div>
         <span className="sr-only">Open image {asset.id}</span>
       </Link>
+      {footer}
     </li>
   );
 }
