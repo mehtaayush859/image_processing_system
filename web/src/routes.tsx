@@ -3,6 +3,7 @@ import type { RouteObject } from "react-router";
 import { AppShell } from "./components/AppShell";
 import { RequireAuth } from "./components/RequireAuth";
 import { Account } from "./pages/Account";
+import { Agent } from "./pages/Agent";
 import { Ask } from "./pages/Ask";
 import { AssetDetail } from "./pages/AssetDetail";
 import { Keys } from "./pages/Keys";
@@ -29,6 +30,7 @@ export const routes: RouteObject[] = [
               { path: "/assets/:id", element: <AssetDetail /> },
               { path: "/search", element: <Search /> },
               { path: "/ask", element: <Ask /> },
+              { path: "/agent", element: <Agent /> },
               { path: "/tools", element: <Tools /> },
               { path: "/keys", element: <Keys /> },
               { path: "/account", element: <Account /> },
