@@ -37,7 +37,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M7 | Tool-calling agent (`sightguard agent`) and MCP server (`sightguard-mcp`) over one least-privilege tool registry, with budgets, confirmation and a pinned tool manifest | Complete |
 | M8 | Evaluation harness (`sightguard-eval`): scanner, retrieval, RAG and agent suites, JSON reports, a committed baseline and a CI regression gate | Complete |
 | M9 | Observability: request IDs end to end, OpenTelemetry traces (API, worker, sandbox stages, model, RAG, agent, MCP), Prometheus metrics, a local Jaeger/Prometheus/Grafana stack; no user content in any signal | Complete |
-| M10 to M12 | Kubernetes, adversarial testing, release | Planned |
+| M10 | Web accounts (magic-link sign-in, cookie sessions with CSRF, self-service API keys) and the web app (React + TypeScript) | In review |
+| M11 to M13 | Web features, server-side agent with approvals, hosted launch | Planned |
 
 ## Features
 
@@ -315,6 +316,24 @@ curl -H "Authorization: Bearer $SIGHTGUARD_API_KEY" \
      http://127.0.0.1:8000/v1/transform
 ```
 
+### Web app
+
+The web app (`web/`: Vite, React, TypeScript) signs people in with an emailed link; the browser holds an HttpOnly
+session cookie and never an API key. For local development, mail goes to a Mailpit catcher:
+
+```bash
+make mail-up                     # inbox at http://127.0.0.1:8025
+make web-install web-build       # builds web/dist
+# API in storage mode, also serving the app (see .env.example "Web accounts"):
+SIGHTGUARD_WEB__PUBLIC_URL=http://localhost:8000 SIGHTGUARD_WEB__COOKIE_SECURE=false \
+SIGHTGUARD_WEB__STATIC_DIR=web/dist SIGHTGUARD_MAIL__HOST=127.0.0.1 SIGHTGUARD_MAIL__PORT=1025 \
+SIGHTGUARD_MAIL__SECURITY=none uv run sightguard-rest
+```
+
+Open http://localhost:8000, enter any address and follow the link from Mailpit. For hot reload, run `make web-dev`
+(port 5173, proxying `/v1` to :8000) with `SIGHTGUARD_WEB__PUBLIC_URL=http://localhost:5173`. After changing a REST
+route, run `make openapi` to regenerate `web/openapi.json` and the client types (CI fails if they are stale).
+
 ### Docker
 
 ```bash
@@ -453,6 +472,16 @@ Before deploying, work through this list.
 - `/metrics` has no authentication: bind it to a private interface only Prometheus can reach, never the public one.
 - Lower `SIGHTGUARD_TELEMETRY__SAMPLE_RATIO` for high traffic. Trace and request IDs are pseudonymous user data:
   give the trace store a retention period. Treat the compose Jaeger/Prometheus/Grafana stack as development only.
+
+**Web accounts**
+- Set `SIGHTGUARD_WEB__PUBLIC_URL` to the exact https origin users open, and keep `COOKIE_SECURE` on (the cookie is
+  then `__Host-sg_session`). Serve the app and `/v1` from that one origin: the CSRF check compares `Origin` with it.
+- Use a real mail provider over `starttls` or `tls`, with credentials from the secret manager and an SPF/DKIM-aligned
+  sender (`SIGHTGUARD_MAIL__FROM_ADDRESS`). Mailpit is for development only.
+- Sign-up is open: keep the per-email link limit, the per-IP limit and `MAX_KEYS_PER_USER`, and watch `auth.link`
+  and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
+- Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Give expired
+  `login_tokens` and `sessions` rows a cleanup job (none ships yet).
 
 **Operations**
 - Review a tool manifest change (the pinned hash in `tests/tools/test_registry.py`) as a security change: MCP hosts
@@ -653,8 +682,10 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M10 | Kubernetes deployment (kind, Kustomize, Pod Security, NetworkPolicy) |
-| M11 | Adversarial testing and red-team regression suite |
-| M12 | Release and hosted demo |
+| M10 | Web accounts and the web app |
+| M11 | Web features (transforms, richer search, accessibility and browser tests) |
+| M12 | Server-side agent with human approvals |
+| M13 | Hosted launch (VM, Compose, Caddy) |
+| Backlog | Kubernetes, red-team regression suite, model choice |
 
 All AI components default to local models behind a provider interface, so CI remains deterministic and offline.
