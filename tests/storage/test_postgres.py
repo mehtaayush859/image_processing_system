@@ -146,6 +146,10 @@ def raise_rollback(conn: psycopg.Connection) -> None:
         "('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV')",  # planting search results
         "UPDATE search_index SET ocr_text = ''",
         "DELETE FROM search_index",
+        # M12: runs move through their states, but keep their owner, birth date and history.
+        "UPDATE agent_runs SET owner_id = owner_id",
+        "UPDATE agent_runs SET created_at = now()",
+        "DELETE FROM agent_runs",
     ],
 )
 def test_app_role_is_least_privilege(app_db: Database, statement: str) -> None:

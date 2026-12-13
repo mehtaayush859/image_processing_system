@@ -17,6 +17,7 @@ class ErrorCode(StrEnum):
     NOT_READY = "not_ready"
     RATE_LIMITED = "rate_limited"
     QUOTA_EXCEEDED = "quota_exceeded"
+    CONFLICT = "conflict"  # the resource is in another state (e.g. an approval already used)
     PAYLOAD_TOO_LARGE = "payload_too_large"
     UNSUPPORTED_FORMAT = "unsupported_format"
     CORRUPT_IMAGE = "corrupt_image"
