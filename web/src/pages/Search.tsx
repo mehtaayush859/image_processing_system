@@ -1,36 +1,41 @@
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { useState, type SyntheticEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import { useSearch } from "@/api/hooks";
 import { AssetGrid, AssetTile } from "@/components/AssetTile";
 import { PageHeader } from "@/components/AppShell";
-import { ErrorAlert } from "@/components/ui/Alert";
+import { Alert, ErrorAlert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Field";
-import { formatPercent } from "@/lib/format";
-import { isUlid } from "@/lib/ids";
+import {
+  FIRST_PAGE,
+  matchReasons,
+  MAX_QUERY,
+  MAX_RESULTS,
+  readSearch,
+  toSearchBody,
+  writeSearch,
+  type SearchState,
+} from "@/lib/searchState";
 
 export function Search() {
   const [params, setParams] = useSearchParams();
-  const similar = params.get("similar");
-  const similarTo = isUlid(similar) ? similar : null;
-  const search = useSearch();
-  const [query, setQuery] = useState(params.get("q") ?? "");
-  const { mutate } = search;
+  const state = readSearch(params);
+  const url = params.toString();
+  // "Show more" belongs to one search: a new search (a new URL) starts with the first page again.
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const limit = expandedFor === url ? MAX_RESULTS : FIRST_PAGE;
+  const search = useSearch(toSearchBody(state, limit));
 
-  useEffect(() => {
-    const q = params.get("q")?.trim();
-    if (similarTo) mutate({ similar_to: similarTo, limit: 24 });
-    else if (q) mutate({ query: q.slice(0, 200), limit: 24 });
-  }, [params, similarTo, mutate]);
-
-  function submit(event: SyntheticEvent) {
-    event.preventDefault();
-    const q = query.trim();
-    if (q) setParams({ q });
+  function go(next: SearchState) {
+    setParams(writeSearch(next));
   }
+
+  const data = search.isError ? undefined : search.data;
+  const similarEnabled = data?.rankers.includes("vector") ?? false;
+  const backwards = state.after !== null && state.before !== null && state.before < state.after;
 
   return (
     <>
@@ -38,60 +43,168 @@ export function Search() {
         title="Search"
         description="Find images by the words in them and, when enabled, by what they show."
       />
-      <form onSubmit={submit} className="flex gap-2" role="search">
-        <div className="flex-1">
-          <Input
-            label="Search your images"
-            hideLabel
-            type="search"
-            placeholder="e.g. invoice total, whiteboard, a red car"
-            maxLength={200}
-            value={query}
+      <QueryForm
+        key={state.q} // Back/Forward to another search refills the box
+        initial={state.q}
+        busy={search.isFetching}
+        onSearch={(q) => {
+          go({ ...state, q, similar: null });
+        }}
+      />
+
+      <fieldset className="mt-4 flex flex-wrap items-end gap-4">
+        <legend className="sr-only">Filters</legend>
+        <Input
+          label="Uploaded from"
+          type="date"
+          value={state.after ?? ""}
+          onChange={(e) => {
+            go({ ...state, after: e.target.value || null });
+          }}
+        />
+        <Input
+          label="Uploaded until"
+          type="date"
+          value={state.before ?? ""}
+          error={backwards ? "Must be on or after the start date" : null}
+          onChange={(e) => {
+            go({ ...state, before: e.target.value || null });
+          }}
+        />
+        <label className="flex h-10 items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={state.clean}
             onChange={(e) => {
-              setQuery(e.target.value);
+              go({ ...state, clean: e.target.checked });
             }}
           />
-        </div>
-        <Button type="submit" busy={search.isPending} disabled={!query.trim()}>
-          Search
-        </Button>
-      </form>
+          Only images with no scanner findings
+        </label>
+        {(state.after !== null || state.before !== null || state.clean) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              go({ ...state, after: null, before: null, clean: false });
+            }}
+          >
+            Clear filters
+          </Button>
+        )}
+      </fieldset>
 
-      {similarTo && (
+      {state.similar && (
         <p className="mt-4 text-sm text-muted">
           Images similar to{" "}
-          <Link to={`/assets/${similarTo}`} className="font-mono text-accent hover:underline">
-            {similarTo}
+          <Link to={`/assets/${state.similar}`} className="font-mono text-accent hover:underline">
+            {state.similar}
           </Link>
         </p>
       )}
 
-      <div className="mt-6">
+      <div className="mt-6" aria-busy={search.isFetching}>
         {search.isError && <ErrorAlert error={search.error} title="Search failed" />}
-        {search.data &&
-          (search.data.items.length === 0 ? (
+        {data && !state.similar && !similarEnabled && (
+          <div className="mb-4">
+            <Alert>
+              Image similarity is not enabled on this server, so only the words in your images are
+              searched.
+            </Alert>
+          </div>
+        )}
+        {data &&
+          (data.items.length === 0 ? (
             <Card>
               <EmptyState title="No matches">
-                Try different words, or upload more images.
+                Try different words or fewer filters, or upload more images.
               </EmptyState>
             </Card>
           ) : (
             <>
-              <p className="mb-3 text-xs text-subtle">
-                {search.data.items.length} result(s) · ranked by {search.data.rankers.join(" + ")}
+              <p className="mb-3 text-xs text-subtle" aria-live="polite">
+                {data.items.length} result(s), best first
               </p>
               <AssetGrid>
-                {search.data.items.map((hit) => (
+                {data.items.map((hit) => (
                   <AssetTile
                     key={hit.asset.id}
                     asset={hit.asset}
-                    extra={`match ${formatPercent(hit.score)}`}
+                    footer={
+                      <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-xs">
+                        <span className="text-muted">{matchReasons(hit).join(" · ")}</span>
+                        {similarEnabled && (
+                          <Link
+                            to={`/search?${writeSearch({ ...state, q: "", similar: hit.asset.id }).toString()}`}
+                            aria-label={`Find similar to image ${hit.asset.id}`}
+                            className="font-semibold text-accent hover:underline"
+                          >
+                            Find similar
+                          </Link>
+                        )}
+                      </div>
+                    }
                   />
                 ))}
               </AssetGrid>
+              <div className="mt-6 flex justify-center text-sm text-muted">
+                {limit === FIRST_PAGE && data.items.length === FIRST_PAGE && (
+                  <Button
+                    variant="secondary"
+                    busy={search.isFetching}
+                    onClick={() => {
+                      setExpandedFor(url);
+                    }}
+                  >
+                    Show more results
+                  </Button>
+                )}
+                {limit === MAX_RESULTS && data.items.length === MAX_RESULTS && (
+                  <p>Showing the top {MAX_RESULTS}. Add words or filters to narrow the search.</p>
+                )}
+              </div>
             </>
           ))}
       </div>
     </>
+  );
+}
+
+function QueryForm({
+  initial,
+  busy,
+  onSearch,
+}: {
+  initial: string;
+  busy: boolean;
+  onSearch: (q: string) => void;
+}) {
+  const [query, setQuery] = useState(initial);
+
+  function submit(event: SyntheticEvent) {
+    event.preventDefault();
+    const q = query.trim();
+    if (q) onSearch(q);
+  }
+
+  return (
+    <form onSubmit={submit} className="flex gap-2" role="search">
+      <div className="flex-1">
+        <Input
+          label="Search your images"
+          hideLabel
+          type="search"
+          placeholder="e.g. invoice total, whiteboard, a red car"
+          maxLength={MAX_QUERY}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+          }}
+        />
+      </div>
+      <Button type="submit" busy={busy} disabled={!query.trim()}>
+        Search
+      </Button>
+    </form>
   );
 }

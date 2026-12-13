@@ -1,9 +1,11 @@
 /** Server state as React Query hooks: one place for keys, polling and cache updates. */
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
+  skipToken,
   type QueryClient,
 } from "@tanstack/react-query";
 
@@ -28,6 +30,7 @@ export const keys = {
   asset: (id: string) => ["assets", id] as const,
   scan: (id: string) => ["assets", id, "scan"] as const,
   apiKeys: ["api-keys"] as const,
+  search: (body: SearchBody | null) => ["search", body] as const,
 };
 
 export const PAGE_SIZE = 24;
@@ -205,9 +208,15 @@ export function useTransform() {
 
 // --- search and ask -----------------------------------------------------------------------------
 
-export function useSearch() {
-  return useMutation({
-    mutationFn: (body: SearchBody) => unwrap(api.POST("/v1/search", { body })),
+/**
+ * Search as a query keyed by its request: Back and Forward reuse results, and "show more" keeps
+ * the current ones on screen while the longer list loads. Off while there is nothing to search.
+ */
+export function useSearch(body: SearchBody | null) {
+  return useQuery({
+    queryKey: keys.search(body),
+    queryFn: body ? () => unwrap(api.POST("/v1/search", { body })) : skipToken,
+    placeholderData: keepPreviousData,
   });
 }
 
