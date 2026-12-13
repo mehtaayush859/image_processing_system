@@ -23,6 +23,13 @@ TRANSPORT: Final = "rest"
 CSRF_HEADER: Final = "x-csrf-token"
 SAFE_METHODS: Final = frozenset({"GET", "HEAD", "OPTIONS"})
 
+# Served image bytes are a download, never something the browser should render or sniff.
+CONTENT_HEADERS: Final = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "private, no-store",
+}
+
 
 def image_service(request: Request) -> ImageService:
     svc: ImageService = request.app.state.service
@@ -93,9 +100,20 @@ def require_session(request: Request) -> WebSession:
     return session
 
 
+def require_browser_session(request: Request) -> WebSession:
+    """Web agent routes (M12, D68): a signed-in browser session, never an API key. Approvals
+    must come from a person at the page, not from a script that holds a key."""
+    if "authorization" in request.headers:
+        raise SightGuardError(
+            ErrorCode.PERMISSION_DENIED, "the agent is available to signed-in browser sessions only"
+        )
+    return require_session(request)
+
+
 TransformCaller = Annotated[Principal, Depends(require_scope(KeyScope.TRANSFORM))]
 AssetReader = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_READ))]
 AssetWriter = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_WRITE))]
 Searcher = Annotated[Principal, Depends(require_scope(KeyScope.SEARCH))]
 Asker = Annotated[Principal, Depends(require_scope(KeyScope.ASK))]
 SignedIn = Annotated[WebSession, Depends(require_session)]
+BrowserSession = Annotated[WebSession, Depends(require_browser_session)]

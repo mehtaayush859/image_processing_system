@@ -25,7 +25,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sightguard import __version__
 from sightguard.api.errors import HTTP_STATUS
+from sightguard.api.rest.agent import agent_routes
 from sightguard.api.rest.deps import (
+    CONTENT_HEADERS,
     TRANSPORT,
     Asker,
     AssetReader,
@@ -73,12 +75,6 @@ PUBLIC_PATHS: Final = (
 MULTIPART_OVERHEAD = 64 * 1024  # boundaries, headers and the JSON spec field
 ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     status: {"model": ErrorOut} for status in sorted(set(HTTP_STATUS.values()))
-}
-# Served image bytes are a download, never something the browser should render or sniff.
-CONTENT_HEADERS: Final = {
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Cache-Control": "private, no-store",
 }
 
 
@@ -376,6 +372,8 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
         _ask_routes(v1)
     if svc.accounts is not None:
         account_routes(v1)
+    if svc.agent is not None and svc.accounts is not None:  # sessions only (D68)
+        agent_routes(v1)
     app.include_router(v1)
     if settings.web.static_dir is not None:
         mount_web_app(app, settings.web.static_dir)  # last: its catch-all must not shadow /v1

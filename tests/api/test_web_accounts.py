@@ -539,7 +539,7 @@ def test_the_download_keeps_its_own_sandbox_csp(
     assert resp.headers["content-security-policy"] == APP_CSP
     # A processed asset's download sets "default-src 'none'; sandbox" itself (test_assets);
     # the middleware never overwrites a header a route set:
-    from sightguard.api.rest.app import CONTENT_HEADERS  # noqa: PLC0415
+    from sightguard.api.rest.deps import CONTENT_HEADERS  # noqa: PLC0415
 
     assert CONTENT_HEADERS["Content-Security-Policy"] == "default-src 'none'; sandbox"
 

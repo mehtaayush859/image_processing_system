@@ -7,7 +7,7 @@ return identical errors for the same request.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -243,3 +243,63 @@ class KeyListOut(BaseModel):
 class CreatedKeyOut(BaseModel):
     key: str  # shown once; only its HMAC is stored
     info: KeyOut
+
+
+# --- web agent (M12) ----------------------------------------------------------------------------
+
+type RunStatusName = Literal["running", "awaiting_approval", "done", "failed", "expired"]
+
+
+class AgentRunIn(BaseModel):
+    model_config = _STRICT
+    task: str = Field(min_length=1, max_length=2000, description="What to do, in plain words")
+
+
+class DecisionIn(BaseModel):
+    model_config = _STRICT
+    call_id: str = Field(
+        min_length=1, max_length=64, description="`pending.call_id` of the card being answered"
+    )
+
+
+class AgentStepOut(BaseModel):
+    tool: str
+    outcome: str = Field(description="ok, declined, not_found, not_ready, permission_denied, ...")
+    asset_id: str | None
+
+
+class PendingCallOut(BaseModel):
+    call_id: str = Field(description="Quote this to approve or deny; single use")
+    tool: str
+    arguments: dict[str, Any] = Field(
+        description="Validated arguments: exactly what runs on approval. Untrusted: show as text"
+    )
+    asset_id: str | None
+    expires_at: datetime
+
+
+class AgentOutputOut(BaseModel):
+    n: int = Field(ge=1, description="Download with `GET /v1/agent/runs/{id}/outputs/{n}`")
+    tool: str
+    asset_id: str
+    width: int
+    height: int
+
+
+class AgentRunOut(BaseModel):
+    id: str
+    status: RunStatusName
+    stop_reason: str | None = Field(
+        description="answered, a budget, loop_detected, approval_expired, server_restarted, ..."
+    )
+    created_at: datetime
+    steps: list[AgentStepOut]
+    pending: PendingCallOut | None = Field(description="Set while the run awaits approval")
+    answer: str | None = Field(description="Model output, sanitised. Untrusted: show as text")
+    citations: list[str]
+    outputs: list[AgentOutputOut]
+
+
+class AgentRunListOut(BaseModel):
+    enabled: bool = Field(description="False when no language model is configured")
+    items: list[AgentRunOut] = Field(description="Your runs still held in memory, newest first")

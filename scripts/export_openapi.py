@@ -22,7 +22,11 @@ from sightguard.service import ImageService
 class _AllFeatures:
     """Stands in for ImageService: create_app only checks which feature slots are set."""
 
-    assets = search = rag = accounts = object()
+    assets = search = rag = accounts = agent = object()
+
+    def start_agent(self) -> object:
+        """Already "started": the slot above is set."""
+        return self.agent
 
     def close(self) -> None:
         """Nothing to release."""
