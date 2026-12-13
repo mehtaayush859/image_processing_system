@@ -28,6 +28,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from sightguard.accounts.settings import MailSettings, WebSettings
 from sightguard.auth import MIN_PEPPER_LENGTH, ApiKeyRecord, Scope
 from sightguard.imaging import Limits
 from sightguard.llm.settings import LlmSettings
@@ -115,6 +116,8 @@ class Settings(BaseSettings):
     llm: LlmSettings = Field(default_factory=LlmSettings)
     rag: RagSettings = Field(default_factory=RagSettings)
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
+    web: WebSettings = Field(default_factory=WebSettings)  # M10 accounts and the web app
+    mail: MailSettings = Field(default_factory=MailSettings)
 
     @property
     def tls(self) -> tuple[Path, Path] | None:

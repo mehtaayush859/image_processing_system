@@ -1,4 +1,5 @@
-"""REST API (FastAPI). Every route under /v1 requires an API key; only PUBLIC_PATHS are open.
+"""REST API (FastAPI). Every route under /v1 requires a credential (an API key, or a web session
+cookie in storage mode); only PUBLIC_PATHS are open.
 
 Asset routes are mounted only in storage mode (a database is configured); in stateless mode
 they do not exist, so there is nothing to misconfigure.
@@ -8,12 +9,12 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Final
+from typing import Final
 
 import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -24,6 +25,16 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sightguard import __version__
 from sightguard.api.errors import HTTP_STATUS
+from sightguard.api.rest.deps import (
+    TRANSPORT,
+    Asker,
+    AssetReader,
+    AssetWriter,
+    Searcher,
+    TransformCaller,
+    client_ip,
+    image_service,
+)
 from sightguard.api.rest.schemas import (
     AskIn,
     AskOut,
@@ -39,9 +50,14 @@ from sightguard.api.rest.schemas import (
     TransformSpecIn,
 )
 from sightguard.api.rest.telemetry import TelemetryMiddleware
+from sightguard.api.rest.web import (
+    AUTH_PUBLIC_PATHS,
+    SecurityHeadersMiddleware,
+    account_routes,
+    mount_web_app,
+)
 from sightguard.assets import AssetService, Caller
 from sightguard.auth import Principal
-from sightguard.auth import Scope as KeyScope
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.logs import configure_logging
@@ -51,8 +67,9 @@ from sightguard.service import ImageService
 from sightguard.storage.repositories import AssetRecord
 from sightguard.telemetry.setup import start_telemetry
 
-TRANSPORT: Final = "rest"
-PUBLIC_PATHS: Final = frozenset({"/healthz", "/openapi.json", "/docs", "/docs/oauth2-redirect"})
+PUBLIC_PATHS: Final = (
+    frozenset({"/healthz", "/openapi.json", "/docs", "/docs/oauth2-redirect"}) | AUTH_PUBLIC_PATHS
+)
 MULTIPART_OVERHEAD = 64 * 1024  # boundaries, headers and the JSON spec field
 ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
     status: {"model": ErrorOut} for status in sorted(set(HTTP_STATUS.values()))
@@ -104,41 +121,13 @@ class BodyLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
-def _service(request: Request) -> ImageService:
-    service: ImageService = request.app.state.service
-    return service
-
-
 def _assets(request: Request) -> AssetService:
     assets: AssetService = request.app.state.assets
     return assets
 
 
-def _client_ip(request: Request) -> str | None:
-    # proxy_headers=False: this is the TCP peer, not a spoofable X-Forwarded-For value.
-    return request.client.host if request.client else None
-
-
-def require_scope(scope: KeyScope) -> Callable[[Request], Principal]:
-    """Dependency factory: authenticate the caller and require one scope (deny by default)."""
-
-    def dependency(request: Request) -> Principal:
-        return _service(request).authorize(
-            request.headers.get("authorization"), scope, TRANSPORT, _client_ip(request)
-        )
-
-    return dependency
-
-
-TransformCaller = Annotated[Principal, Depends(require_scope(KeyScope.TRANSFORM))]
-AssetReader = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_READ))]
-AssetWriter = Annotated[Principal, Depends(require_scope(KeyScope.ASSETS_WRITE))]
-Searcher = Annotated[Principal, Depends(require_scope(KeyScope.SEARCH))]
-Asker = Annotated[Principal, Depends(require_scope(KeyScope.ASK))]
-
-
 def _caller(request: Request, principal: Principal) -> Caller:
-    return Caller(principal, TRANSPORT, _client_ip(request))
+    return Caller(principal, TRANSPORT, client_ip(request))
 
 
 async def _form_file(request: Request) -> tuple[bytes, str]:
@@ -333,6 +322,7 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     app.state.search = svc.search
     app.state.rag = svc.rag
     app.add_middleware(BodyLimitMiddleware, max_body=settings.limits.max_bytes + MULTIPART_OVERHEAD)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.tls is not None)
     # Added last, so it runs first: it also covers requests the body limit refuses.
     app.add_middleware(
         TelemetryMiddleware, trust_incoming_context=settings.telemetry.trust_incoming_context
@@ -368,7 +358,7 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
         except (json.JSONDecodeError, ValidationError) as exc:
             raise SightGuardError(ErrorCode.INVALID_REQUEST, "invalid spec") from exc
         result = await run_in_threadpool(
-            _service(request).transform, principal, data, spec, TRANSPORT
+            image_service(request).transform, principal, data, spec, TRANSPORT
         )
         return TransformOut(
             image=base64.b64encode(result.image).decode(),
@@ -383,7 +373,11 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
         _search_routes(v1)
     if svc.rag is not None:
         _ask_routes(v1)
+    if svc.accounts is not None:
+        account_routes(v1)
     app.include_router(v1)
+    if settings.web.static_dir is not None:
+        mount_web_app(app, settings.web.static_dir)  # last: its catch-all must not shadow /v1
     return app
 
 

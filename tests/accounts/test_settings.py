@@ -1,0 +1,74 @@
+"""Web and mail settings refuse unsafe combinations at start-up."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from sightguard.accounts.settings import (
+    DEV_COOKIE,
+    SECURE_COOKIE,
+    MailSecurity,
+    MailSettings,
+    WebSettings,
+)
+
+
+def test_defaults_are_off_and_secure() -> None:
+    web = WebSettings()
+    assert web.public_url is None
+    assert web.origin is None
+    assert web.cookie_name == SECURE_COOKIE
+    assert MailSettings().host is None
+
+
+@pytest.mark.parametrize(
+    ("url", "origin"),
+    [
+        ("https://sightguard.example.com", "https://sightguard.example.com"),
+        ("https://sightguard.example.com/", "https://sightguard.example.com"),
+        ("http://localhost:5173", "http://localhost:5173"),
+        ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
+    ],
+)
+def test_origin_is_scheme_host_and_port(url: str, origin: str) -> None:
+    assert WebSettings(public_url=url).origin == origin
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://sightguard.example.com",  # plaintext off loopback
+        "ftp://localhost",
+        "https://user:pw@example.com",
+        "https://example.com/app",
+        "https://example.com?x=1",
+        "https://example.com#f",
+        "not a url",
+    ],
+)
+def test_unsafe_public_urls_are_refused(url: str) -> None:
+    with pytest.raises(ValidationError):
+        WebSettings(public_url=url)
+
+
+def test_insecure_cookie_only_for_local_http() -> None:
+    dev = WebSettings(public_url="http://localhost:5173", cookie_secure=False)
+    assert dev.cookie_name == DEV_COOKIE
+    with pytest.raises(ValidationError, match="cookie_secure"):
+        WebSettings(public_url="https://example.com", cookie_secure=False)
+    with pytest.raises(ValidationError, match="cookie_secure"):
+        WebSettings(public_url="https://localhost", cookie_secure=False)
+
+
+def test_plaintext_mail_only_to_loopback() -> None:
+    assert MailSettings(host="127.0.0.1", port=1025, security=MailSecurity.NONE).host == "127.0.0.1"
+    with pytest.raises(ValidationError, match="loopback"):
+        MailSettings(host="smtp.example.com", security=MailSecurity.NONE)
+
+
+def test_mail_credentials_come_in_pairs() -> None:
+    with pytest.raises(ValidationError, match="username"):
+        MailSettings(host="smtp.example.com", username="u")
+    with pytest.raises(ValidationError, match="username"):
+        MailSettings(host="smtp.example.com", password=SecretStr("p"))
