@@ -461,7 +461,7 @@ export interface components {
             source: string;
             /**
              * Views
-             * @description Renderings it was seen in, e.g. native, 224:nearest
+             * @description Renderings it was seen in, e.g. native, native:contrast, 224:nearest
              */
             views: string[];
         };

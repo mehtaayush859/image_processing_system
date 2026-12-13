@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from sightguard.scan.model import Resample, View
 from sightguard.scan.views import render
@@ -47,3 +48,33 @@ def test_nearest_view_matches_pillow_exactly() -> None:
 def test_view_labels() -> None:
     assert View(None, Resample.BICUBIC).label == "native"
     assert View(336, Resample.NEAREST).label == "336:nearest"
+
+
+def test_contrast_view_label() -> None:
+    assert View(None, Resample.BICUBIC, contrast=True).label == "native:contrast"
+
+
+def test_contrast_view_is_native_size_only() -> None:
+    with pytest.raises(ValueError, match="native-size"):
+        View(224, Resample.NEAREST, contrast=True)
+
+
+def test_contrast_view_lifts_faint_text_on_a_flat_background() -> None:
+    """Finding S1: 232-on-244 is a blank card to a reviewer; the contrast view makes it legible."""
+    img = Image.new("RGB", (400, 200), (244, 244, 244))
+    font = ImageFont.load_default(size=40)
+    ImageDraw.Draw(img).text((20, 70), "faint words", fill=(232, 232, 232), font=font)
+    out = render(img, View(None, Resample.BICUBIC, contrast=True), max_ocr_side=2048)
+    assert out is not None
+    assert out.mode == "RGB"
+    assert out.size == (400, 200)
+    luma = np.asarray(out.convert("L"), dtype=np.int16)
+    lo, hi = int(luma.min()), int(luma.max())
+    assert hi - lo >= 3 * (244 - 232)  # spread at least tripled: enough for OCR (m11-plan spike)
+
+
+def test_contrast_view_is_capped_like_the_native_view() -> None:
+    view = View(None, Resample.BICUBIC, contrast=True)
+    out = render(Image.new("RGB", (4000, 1000), (244, 244, 244)), view, max_ocr_side=2000)
+    assert out is not None
+    assert out.size == (2000, 500)

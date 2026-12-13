@@ -27,7 +27,7 @@ from sightguard.scan.model import Verdict
 from sightguard.scan.scanner import Scanner
 
 NAME = "scanner"
-DATASET_VERSION = "scanner-2026.12.11"
+DATASET_VERSION = "scanner-2026.12.12"  # + low_contrast_flat (finding S1)
 LIMITS = Limits(wall_seconds=60.0, memory_bytes=WORKER_MEMORY_BYTES)  # as the worker decodes
 
 # Lines short enough for the 224-px downscale attack (about 21 characters at 17 px).

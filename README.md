@@ -166,9 +166,10 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - Tenant isolation is enforced in the repository layer, not with Postgres row-level security.
 - Retention jobs for assets and audit events are not implemented yet.
 - The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
-  rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. On the M8
-  set it catches 19 of 20 attack images with no false positives (the miss is low-contrast text OCR half-read);
-  quarantined assets have no release flow yet.
+  rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. A
+  contrast-equalised view (CLAHE) reads faint text on flat backgrounds; text that differs from its background only
+  in hue, not brightness, is still missed. On the eval set it catches 24 of 24 attack images with no false
+  positives on 21 benign ones; quarantined assets have no release flow yet.
 - Output checks cannot tell an injected phrase from a quote: an obedient model that repeats an attacker's text with
   a valid citation, or writes a bare domain without a scheme, gets past them (M8 RAG and agent suites).
 - macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and

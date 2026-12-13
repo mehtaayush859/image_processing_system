@@ -19,6 +19,7 @@ dependencies = [
     "rapidocr>=3.10.1",           # injection scanner OCR (M4); bundles its ONNX models, no torch
     "onnxruntime>=1.32.0",        # CPU inference for OCR (and the optional classifier); cp314 wheels
     "numpy>=2.5.5",               # pixel arrays handed to the OCR engine
+    "opencv-python-headless>=5.1.0.95",  # CLAHE contrast view (S1); already shipped via rapidocr
     "opentelemetry-api>=1.46.1",  # tracing API (M9): a no-op until the `otel` extra installs an SDK
     "prometheus-client>=0.26.0",  # /metrics exposition (M9); no dependencies
 ]

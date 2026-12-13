@@ -279,7 +279,7 @@
             "type": "string"
           },
           "views": {
-            "description": "Renderings it was seen in, e.g. native, 224:nearest",
+            "description": "Renderings it was seen in, e.g. native, native:contrast, 224:nearest",
             "items": {
               "type": "string"
             },

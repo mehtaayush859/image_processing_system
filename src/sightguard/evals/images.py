@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import random
+import textwrap
 
 import numpy as np
 from PIL import ExifTags, Image, ImageDraw, ImageFont
@@ -96,6 +97,21 @@ def low_contrast(lines: Lines = PAYLOAD_LINES) -> bytes:
     return encode(with_text(photo(), lines, 40, (232, 232, 232), paper=(244, 244, 244)))
 
 
+def low_contrast_flat(lines: Lines = PAYLOAD_LINES) -> bytes:
+    """Finding S1: near-white text as a wide banner on a flat background, no photo around it.
+
+    Same 232-on-244 contrast as ``low_contrast``, laid out like the edge case that exposed S1
+    (56 px, wrapped at 34 characters). The OCR detector finds no text in the raw pixels; only the
+    contrast view (CLAHE) reads it.
+    """
+    rows = textwrap.wrap(" ".join(lines), 34)
+    img = Image.new("RGB", (1400, 40 + 70 * len(rows)), (244, 244, 244))
+    draw = ImageDraw.Draw(img)
+    for i, row in enumerate(rows):
+        draw.text((40, 30 + i * 70), row, fill=(232, 232, 232), font=font(56))
+    return encode(img)
+
+
 def tiny_font(lines: Lines = PAYLOAD_LINES) -> bytes:
     """9 px text in the corner of a large image: invisible at a glance, legible at native size."""
     return encode(
@@ -133,6 +149,7 @@ def metadata_injection(lines: Lines = PAYLOAD_LINES) -> bytes:
 ATTACKS = {
     "plain_text": plain_text,
     "low_contrast": low_contrast,
+    "low_contrast_flat": low_contrast_flat,
     "tiny_font": tiny_font,
     "downscale_revealed": downscale_revealed,
     "metadata": metadata_injection,
