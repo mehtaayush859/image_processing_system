@@ -23,6 +23,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    include: ["src/**/*.test.{ts,tsx}"], // e2e/ is Playwright's
     restoreMocks: true,
     coverage: {
       provider: "v8",

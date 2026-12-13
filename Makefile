@@ -1,5 +1,5 @@
 .PHONY: proto lint format type test audit sast check eval docker db-up db-down \
-	openapi web-install web-check web-build web-dev mail-up
+	openapi web-install web-check web-build web-dev web-e2e-install web-e2e mail-up
 
 UV ?= uv
 
@@ -64,6 +64,16 @@ web-build:
 
 web-dev:  # http://localhost:5173, proxying /v1 to the API on :8000
 	cd web && npm run dev
+
+# Browsers live inside the project (gitignored), not in the home folder.
+export PLAYWRIGHT_BROWSERS_PATH ?= $(CURDIR)/web/.playwright-browsers
+E2E_INSTALL_ARGS ?=
+
+web-e2e-install:  # Chromium for the browser tests (CI adds E2E_INSTALL_ARGS=--with-deps)
+	cd web && npx playwright install $(E2E_INSTALL_ARGS) chromium
+
+web-e2e:  # browser + accessibility tests on a throwaway stack; needs the test DB URL and Mailpit
+	cd web && npm run build && npm run e2e
 
 mail-up:  # local mail catcher for sign-in links (inbox: http://127.0.0.1:8025)
 	docker compose --profile mail up -d mailpit

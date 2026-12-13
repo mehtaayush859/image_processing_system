@@ -74,6 +74,51 @@ jobs:
       - run: make web-check
       - run: make web-build
 
+  e2e:
+    name: web · browser + accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7
+        env:
+          POSTGRES_USER: ci_admin
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_admin"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      # Same image as compose.yaml: catches the sign-in emails the tests read.
+      mailpit:
+        image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+        env:
+          MP_DISABLE_VERSION_CHECK: "true"
+        ports:
+          - 1025:1025
+          - 8025:8025
+    env:
+      SIGHTGUARD_TEST_ADMIN_DATABASE_URL: postgresql://ci_admin:ci-only-password@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.14"
+          enable-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --frozen
+      - run: make web-install
+      - run: make web-e2e-install E2E_INSTALL_ARGS=--with-deps
+      # Real API + worker on a scratch database (scripts/e2e_stack.py); axe on every page.
+      - run: make web-e2e
+
   eval:
     name: evaluation gate
     runs-on: ubuntu-latest
