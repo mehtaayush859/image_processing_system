@@ -9,7 +9,8 @@ local Mailpit (--mail-port, default 1025). Playwright's webServer starts it and 
 SIGTERM; on any exit the children are stopped, then the roles and the database are dropped.
 
 Child processes get none of the caller's SIGHTGUARD_* variables, so a developer's .env (an LLM,
-an embedder, real mail) cannot change what the tests see: Ask is off and search is keyword-only.
+an embedder, real mail) cannot change what the tests see: search is keyword-only, and the only
+"model" is the scripted one in ``e2e_model.py``, which drives the agent.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
+
+from e2e_model import running_model  # scripts/ is on the path: this runs as a script
 
 from sightguard.storage.scratch import scratch_database, scratch_logins
 
@@ -53,8 +56,8 @@ def child_env(settings: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-def stack_settings(
-    *, port: int, mail_port: int, app_url: str, worker_url: str, blob_dir: str
+def stack_settings(  # noqa: PLR0913  (all keyword-only)
+    *, port: int, mail_port: int, app_url: str, worker_url: str, blob_dir: str, model_url: str
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Settings for the API and the worker. Both share the blob directory."""
     origin = f"http://127.0.0.1:{port}"
@@ -70,6 +73,8 @@ def stack_settings(
         "SIGHTGUARD_MAIL__HOST": "127.0.0.1",
         "SIGHTGUARD_MAIL__PORT": str(mail_port),
         "SIGHTGUARD_MAIL__SECURITY": "none",
+        "SIGHTGUARD_LLM__PROVIDER": "ollama",
+        "SIGHTGUARD_LLM__BASE_URL": model_url,
         # One browser loads many thumbnails quickly; the per-IP default would throttle the suite.
         "SIGHTGUARD_RATE_LIMITS__IP_PER_MINUTE": "6000",
         "SIGHTGUARD_RATE_LIMITS__IP_BURST": "1000",
@@ -129,6 +134,7 @@ def run(port: int, mail_port: int) -> int:
             tempfile.TemporaryDirectory(prefix="sightguard-e2e-") as blob_dir,
             scratch_database(base, "sightguard_e2e") as admin,
             scratch_logins(base, admin) as logins,
+            running_model() as model_url,
         ):
             api_env, worker_env = stack_settings(
                 port=port,
@@ -136,6 +142,7 @@ def run(port: int, mail_port: int) -> int:
                 app_url=logins.app,
                 worker_url=logins.worker,
                 blob_dir=blob_dir,
+                model_url=model_url,
             )
             with (
                 child("sightguard-rest", child_env(api_env)) as api,
