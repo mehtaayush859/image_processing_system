@@ -1,0 +1,20 @@
+# Scrapes the SightGuard processes running on the host (not in compose). Each one serves /metrics
+# only when started with its own SIGHTGUARD_TELEMETRY__METRICS_PORT:
+#   9464 REST API, 9465 gRPC API, 9466 ingest worker, 9467 MCP server.
+# Docker Desktop forwards host.docker.internal to the host's loopback, where they listen. On
+# Linux, bind the metrics ports to the docker bridge (SIGHTGUARD_TELEMETRY__METRICS_HOST=172.17.0.1).
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+
+scrape_configs:
+  - job_name: sightguard
+    static_configs:
+      - targets: ["host.docker.internal:9464"]
+        labels: { process: rest }
+      - targets: ["host.docker.internal:9465"]
+        labels: { process: grpc }
+      - targets: ["host.docker.internal:9466"]
+        labels: { process: worker }
+      - targets: ["host.docker.internal:9467"]
+        labels: { process: mcp }

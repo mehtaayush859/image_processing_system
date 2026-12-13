@@ -36,7 +36,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M6 | RAG chat: `POST /v1/ask` and `sightguard ask` answer from your images' OCR text with a local LLM (Ollama), spotlighted context and validated citations | Complete |
 | M7 | Tool-calling agent (`sightguard agent`) and MCP server (`sightguard-mcp`) over one least-privilege tool registry, with budgets, confirmation and a pinned tool manifest | Complete |
 | M8 | Evaluation harness (`sightguard-eval`): scanner, retrieval, RAG and agent suites, JSON reports, a committed baseline and a CI regression gate | Complete |
-| M9 to M12 | Observability, Kubernetes, adversarial testing, release | Planned |
+| M9 | Observability: request IDs end to end, OpenTelemetry traces (API, worker, sandbox stages, model, RAG, agent, MCP), Prometheus metrics, a local Jaeger/Prometheus/Grafana stack; no user content in any signal | Complete |
+| M10 to M12 | Kubernetes, adversarial testing, release | Planned |
 
 ## Features
 
@@ -90,6 +91,11 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations, `sightguard ask` and `sightguard agent`,
   and `sightguard keys create|revoke` and `sightguard db migrate` for administration.
+- **Observability:** every request gets a server-made ID (`X-Request-ID` / `x-request-id`) that follows it into the
+  audit log, the job queue and the worker's logs. OpenTelemetry traces cover both APIs, the ingest job, each
+  sandboxed stage (decode, each OCR view, classifier, embed), model calls, RAG, agent steps, tool calls and MCP
+  calls; Prometheus metrics count requests, refusals, sandbox runs, ingest outcomes and model tokens. Signals carry
+  IDs, codes, counts and timings only, never image text, questions, answers or keys.
 - **Operational basics:** the standard gRPC health service, `GET /healthz`, OpenAPI documentation at `/docs`, and
   structured JSON logs.
 
@@ -137,7 +143,8 @@ The service applies defence in depth to untrusted file parsing. Each layer assum
 | Tenancy | Owner taken from the key, never the request; every asset query filtered by owner; 404 for other owners' assets | IDOR / broken object-level authorization |
 | Database | Servers use a least-privilege role (insert-only audit log, no key writes); audit log protected by triggers | Key minting or audit tampering after an API compromise |
 | Abuse | Per-IP and per-key token buckets; 429 with `Retry-After` | Key brute force, resource exhaustion |
-| Logging | Single-line JSON with escaped control characters | Log injection and forgery |
+| Logging | Single-line JSON with escaped control characters; secret-like fields redacted | Log injection and forgery |
+| Telemetry | Request IDs made by the server, never taken from clients; a client's `traceparent` is only linked (not the parent) unless trusted; baggage never read or sent; spans hold IDs, codes, counts and timings, never request content or exception messages; bounded metric labels (route templates, known methods); `/metrics` on loopback by default; OTLP over TLS off-host; framework and MCP SDK auto-telemetry off | Data leakage through traces, trace injection and forced sampling, metric cardinality blow-up |
 | Injection scan | OCR at native and model-input sizes, metadata text, rules and optional classifier; fail closed; database trigger allows `ready` only with a clean report | Prompt injection through image text, image-scaling attacks, metadata injection |
 | Search isolation | Every ranker filters by owner and `ready` before ranking; index rows only for assets with a clean report (trigger), written only by the worker; vectors never returned; queries never logged | Cross-tenant retrieval, searching quarantined content, embedding exfiltration, query data in logs |
 | RAG output and input | Retrieval reuses the owner- and `ready`-filtered search; image text wrapped in escaped `<untrusted_data>` blocks under a fixed system policy; answers stripped of control/bidi characters, markdown images, links and URLs; citations must name sources actually given, else fail closed; one bounded LLM call, no tools; concurrency cap, output and context budgets, DB transaction closed before the model call; LLM client ignores proxies, refuses redirects, caps the reply, plain http only to loopback | Indirect prompt injection, data exfiltration via rendered links, hallucinated or forged citations, terminal escape injection, unbounded LLM consumption |
@@ -326,6 +333,28 @@ Container setup:
   when TLS is terminated by a proxy or service mesh.
 - **`/tmp` mount:** a writable `/tmp` (tmpfs) is required for the sandbox's forkserver socket.
 
+### Observability
+
+Request IDs and JSON log correlation are always on. Traces and metrics are off until configured.
+
+```bash
+uv sync --extra otel                                   # OpenTelemetry SDK + OTLP exporter
+docker compose --profile observability up -d           # Jaeger, Prometheus, Grafana (loopback only)
+export SIGHTGUARD_TELEMETRY__OTLP_ENDPOINT=http://127.0.0.1:4317
+SIGHTGUARD_TELEMETRY__METRICS_PORT=9464 uv run sightguard-rest      # 9465 gRPC, 9466 worker, 9467 MCP
+SIGHTGUARD_TELEMETRY__METRICS_PORT=9466 uv run sightguard-worker    # with the worker's DB URL (above)
+```
+
+- Every response carries `X-Request-ID` (gRPC: `x-request-id` metadata). Search the JSON logs for it to follow one
+  upload through the API, the audit log and the worker.
+- Jaeger (http://127.0.0.1:16686): service `sightguard-rest` shows `POST /v1/assets`; `sightguard-worker` shows
+  `ingest.job` with `sandbox.run` and the replayed `ingest.decode` / `ingest.scan.ocr.<view>` / `ingest.normalize`
+  stages, linked back to the upload's span. `/v1/ask` shows `rag.ask > rag.retrieve > search.rank` and
+  `chat <model>`; the agent shows `invoke_agent > agent.step > execute_tool <tool>`.
+- Prometheus (http://127.0.0.1:9090) scrapes the ports above on the host (on Linux, set
+  `SIGHTGUARD_TELEMETRY__METRICS_HOST=172.17.0.1`). Grafana (http://127.0.0.1:3000, user `admin`,
+  `SIGHTGUARD_GRAFANA_ADMIN_PASSWORD`) has a provisioned "SightGuard overview" dashboard.
+
 ## Configuration
 
 All configuration comes from environment variables with the `SIGHTGUARD_` prefix; see `.env.example`.
@@ -367,10 +396,14 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_RAG__TOP_K` / `__MAX_SOURCE_CHARS` / `__MAX_CONTEXT_CHARS` | `5` / `1500` / `6000` | Images retrieved and how much of their text reaches the model |
 | `SIGHTGUARD_RAG__MAX_CONCURRENT` | `2` | Questions answered at once per API process (503 `busy` beyond) |
 | `SIGHTGUARD_ADMIN_DATABASE_URL` | unset | CLI only: `db migrate`, `keys create --db`, `keys revoke` |
+| `SIGHTGUARD_TELEMETRY__OTLP_ENDPOINT` | unset | OTLP/gRPC endpoint for spans (needs the `otel` extra); `https` unless loopback |
+| `SIGHTGUARD_TELEMETRY__SAMPLE_RATIO` / `__EXPORT_TIMEOUT_SECONDS` | `1.0` / `10` | Share of new traces kept; export timeout |
+| `SIGHTGUARD_TELEMETRY__TRUST_INCOMING_CONTEXT` | `false` | Make a client's `traceparent` the parent (only behind a trusted proxy); otherwise it is linked |
+| `SIGHTGUARD_TELEMETRY__METRICS_PORT` / `__METRICS_HOST` | unset / `127.0.0.1` | Serve Prometheus `/metrics` on this port (one per process; no auth) |
 
 ## Production checklist
 
-SightGuard is not yet production-ready (Kubernetes, observability and a shared rate-limit store arrive in M9 and M10).
+SightGuard is not yet production-ready (Kubernetes and a shared rate-limit store arrive in M10).
 Before deploying, work through this list.
 
 **Secrets and keys**
@@ -412,6 +445,14 @@ Before deploying, work through this list.
   model, prompt or tool change: check answer accuracy, citation precision, refusals and attack success before
   enabling `/v1/ask` or the agent.
 - A hosted LLM sends image text to a third party: keep the default local provider unless that is acceptable.
+
+**Observability**
+- Install the `otel` extra (`--build-arg EXTRAS="otel"`) to export traces; without it tracing is a no-op.
+- Send spans over TLS (`https://` OTLP endpoint) to a collector you control; the server refuses plain http off
+  loopback. Keep `SIGHTGUARD_TELEMETRY__TRUST_INCOMING_CONTEXT=false` on anything reachable by clients.
+- `/metrics` has no authentication: bind it to a private interface only Prometheus can reach, never the public one.
+- Lower `SIGHTGUARD_TELEMETRY__SAMPLE_RATIO` for high traffic. Trace and request IDs are pseudonymous user data:
+  give the trace store a retention period. Treat the compose Jaeger/Prometheus/Grafana stack as development only.
 
 **Operations**
 - Review a tool manifest change (the pinned hash in `tests/tools/test_registry.py`) as a security change: MCP hosts
@@ -524,7 +565,8 @@ src/sightguard/
   storage/                    Postgres pool, migrations (SQL), repositories, hybrid search SQL, local blob store
   ratelimit.py                token-bucket rate limiter
   ids.py                      ULID generation and validation
-  logs.py                     JSON log formatting
+  logs.py                     JSON log formatting, request/trace correlation, secret redaction
+  telemetry/                  request context, span helpers, metrics, OTLP export, sandbox stage clock
   errors.py                   domain error codes
   api/rest/                   FastAPI application, schemas, body-size middleware
   api/grpc/                   gRPC server, auth interceptor, health service
@@ -543,7 +585,8 @@ tests/
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py
 evals/baseline.json           committed metric baseline for the CI profile (reports go to evals/reports/, ignored)
-compose.yaml                  local Postgres + pgvector (loopback only)
+compose.yaml                  local Postgres + pgvector; `observability` profile: Jaeger, Prometheus, Grafana
+deploy/observability/         Prometheus scrape config, Grafana datasources and dashboard
 deploy/postgres/initdb/       creates the least-privilege app role
 scripts/gen_proto.py          protobuf and typed stub generation
 scripts/fetch_models.py       downloads optional models (classifier, CLIP) at pinned revisions, verifies SHA-256
@@ -610,7 +653,6 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M9 | Observability with OpenTelemetry, Prometheus and Grafana |
 | M10 | Kubernetes deployment (kind, Kustomize, Pod Security, NetworkPolicy) |
 | M11 | Adversarial testing and red-team regression suite |
 | M12 | Release and hosted demo |
