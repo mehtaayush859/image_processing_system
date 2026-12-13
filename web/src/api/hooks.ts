@@ -6,6 +6,8 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
+
+import { pngFromBase64, type TransformSpec } from "@/lib/transform";
 import {
   api,
   rawFetch,
@@ -16,6 +18,7 @@ import {
   type Me,
   type NewKey,
   type SearchBody,
+  type TransformOut,
 } from "./client";
 import { ApiError } from "./errors";
 
@@ -163,6 +166,40 @@ export function useAssetImage(asset: Asset | undefined) {
     enabled: id !== null,
     staleTime: Infinity,
     gcTime: 5 * 60_000,
+  });
+}
+
+// --- tools -------------------------------------------------------------------------------------
+
+export interface TransformResult {
+  image: Blob;
+  thumbnail: Blob | null;
+  width: number;
+  height: number;
+}
+
+/** Transform image bytes on the server (stateless: nothing is stored in the library). */
+export function useTransform() {
+  return useMutation({
+    mutationFn: async ({
+      source,
+      spec,
+    }: {
+      source: Blob;
+      spec: TransformSpec;
+    }): Promise<TransformResult> => {
+      const form = new FormData();
+      form.append("image", source, "image");
+      form.append("spec", JSON.stringify(spec));
+      const response = await rawFetch("/v1/transform", { method: "POST", body: form });
+      const out = (await response.json()) as TransformOut;
+      return {
+        image: pngFromBase64(out.image),
+        thumbnail: out.thumbnail ? pngFromBase64(out.thumbnail) : null,
+        width: out.width,
+        height: out.height,
+      };
+    },
   });
 }
 

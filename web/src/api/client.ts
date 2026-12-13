@@ -20,6 +20,7 @@ export type Me = components["schemas"]["MeOut"];
 export type ApiKey = components["schemas"]["KeyOut"];
 export type NewKey = components["schemas"]["KeyIn"];
 export type CreatedKey = components["schemas"]["CreatedKeyOut"];
+export type TransformOut = components["schemas"]["TransformOut"];
 export type KeyScope = NewKey["scopes"][number];
 export type AssetStatus = "received" | "ready" | "quarantined" | "rejected";
 

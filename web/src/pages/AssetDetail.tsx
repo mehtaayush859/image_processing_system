@@ -13,6 +13,8 @@ import { Spinner } from "@/components/ui/Spinner";
 import { formatBytes, formatDate, formatPercent } from "@/lib/format";
 
 const SCANNED = new Set(["ready", "quarantined"]);
+const LINK_BUTTON =
+  "inline-flex h-10 items-center rounded-full border border-line bg-surface px-5 text-sm font-semibold hover:border-line-strong";
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -151,12 +153,14 @@ export function AssetDetail() {
                 </Button>
               )}
               {data.status === "ready" && (
-                <Link
-                  to={`/search?similar=${data.id}`}
-                  className="inline-flex h-10 items-center rounded-full border border-line bg-surface px-5 text-sm font-semibold hover:border-line-strong"
-                >
-                  Find similar
-                </Link>
+                <>
+                  <Link to={`/search?similar=${data.id}`} className={LINK_BUTTON}>
+                    Find similar
+                  </Link>
+                  <Link to={`/tools?asset=${data.id}`} className={LINK_BUTTON}>
+                    Transform
+                  </Link>
+                </>
               )}
               <Button
                 variant="ghost"

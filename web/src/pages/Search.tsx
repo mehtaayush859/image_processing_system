@@ -10,13 +10,12 @@ import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Field";
 import { formatPercent } from "@/lib/format";
-
-const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+import { isUlid } from "@/lib/ids";
 
 export function Search() {
   const [params, setParams] = useSearchParams();
   const similar = params.get("similar");
-  const similarTo = similar && ULID.test(similar) ? similar : null;
+  const similarTo = isUlid(similar) ? similar : null;
   const search = useSearch();
   const [query, setQuery] = useState(params.get("q") ?? "");
   const { mutate } = search;

@@ -37,6 +37,10 @@ it("shows a ready image, its details and a clean report; downloads the PNG", asy
     "href",
     `/search?similar=${a.id}`,
   );
+  expect(screen.getByRole("link", { name: "Transform" })).toHaveAttribute(
+    "href",
+    `/tools?asset=${a.id}`,
+  );
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
   await user.click(screen.getByRole("button", { name: "Download clean PNG" }));
   expect(click).toHaveBeenCalledTimes(1);
