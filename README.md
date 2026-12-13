@@ -37,8 +37,9 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M7 | Tool-calling agent (`sightguard agent`) and MCP server (`sightguard-mcp`) over one least-privilege tool registry, with budgets, confirmation and a pinned tool manifest | Complete |
 | M8 | Evaluation harness (`sightguard-eval`): scanner, retrieval, RAG and agent suites, JSON reports, a committed baseline and a CI regression gate | Complete |
 | M9 | Observability: request IDs end to end, OpenTelemetry traces (API, worker, sandbox stages, model, RAG, agent, MCP), Prometheus metrics, a local Jaeger/Prometheus/Grafana stack; no user content in any signal | Complete |
-| M10 | Web accounts (magic-link sign-in, cookie sessions with CSRF, self-service API keys) and the web app (React + TypeScript) | In review |
-| M11 to M13 | Web features, server-side agent with approvals, hosted launch | Planned |
+| M10 | Web accounts (magic-link sign-in, cookie sessions with CSRF, self-service API keys) and the web app (React + TypeScript) | Complete |
+| M11 | Web features: transforms and thumbnails in the browser, search filters and match reasons, browser and accessibility tests; faint-text scanner view; expired-credential cleanup | In review |
+| M12 to M13 | Server-side agent with approvals, hosted launch | Planned |
 
 ## Features
 
@@ -65,8 +66,9 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   only an allowlist of metadata (size, capture time; never GPS), and marks each asset `ready` or `rejected`.
   Re-uploading the same bytes returns the existing asset. Crashed or failing jobs are retried, then rejected.
 - **Pre-flight prompt-injection scanner:** before an image can become `ready`, the worker reads its text with OCR
-  at full size and at the small sizes vision models downscale to (catching image-scaling attacks that only appear
-  after downscaling), scans metadata text too, and scores it with rules plus an optional local classifier
+  at full size, through a contrast-equalised view (catching faint, near-background text), and at the small sizes
+  vision models downscale to (catching image-scaling attacks that only appear after downscaling), scans metadata
+  text too, and scores it with rules plus an optional local classifier
   (ProtectAI deberta-v3 v2). Suspicious images become `quarantined`: stored for review, never served.
   `GET /v1/assets/{id}/scan` explains the verdict. Offline: all models are local and pinned by SHA-256.
 - **Hybrid search:** `POST /v1/search` finds your images by the words in them (Postgres full-text search on the
@@ -339,6 +341,21 @@ To try the edge cases (injection, size limits, pixel bombs, wrong formats, dupli
 key with `assets:read` and `assets:write` on the API keys page, then run
 `SIGHTGUARD_API_KEY=... uv run python scripts/make_edge_cases.py examples/edge-cases --upload http://localhost:8000`.
 It writes the files (you can also drag them into the library) and prints expected against actual for each.
+
+In the app, **Search** keeps its state in the URL (words or a similar image, upload dates, "no scanner findings"),
+says why each image matched (text match or looks similar, with its rank) and offers "Find similar" when image
+similarity is on. **Tools** rotates, flips, resizes, greyscales and thumbnails a local file or one of your ready
+images (the Transform link on an image) through `POST /v1/transform`; results are downloaded, never stored.
+
+Browser tests (Playwright + axe, WCAG 2.2 A/AA) run the real API and worker on a scratch database
+(`scripts/e2e_stack.py`) and read sign-in links from Mailpit:
+
+```bash
+make db-up mail-up
+export SIGHTGUARD_TEST_ADMIN_DATABASE_URL=postgresql://sightguard_admin:<password>@127.0.0.1:5432/postgres
+make web-e2e-install             # Chromium into web/.playwright-browsers (gitignored), once
+make web-e2e                     # builds web/dist, starts the stack, runs the suite, drops the database
+```
 
 ### Docker
 
@@ -627,6 +644,9 @@ deploy/observability/         Prometheus scrape config, Grafana datasources and 
 deploy/postgres/initdb/       creates the least-privilege app role
 scripts/gen_proto.py          protobuf and typed stub generation
 scripts/fetch_models.py       downloads optional models (classifier, CLIP) at pinned revisions, verifies SHA-256
+scripts/e2e_stack.py          throwaway API + worker on a scratch database for the browser tests (dev/CI only)
+web/src/                      web app: pages, typed API client and hooks, UI kit; unit tests beside the code
+web/e2e/                      Playwright browser tests with axe accessibility checks
 Dockerfile                    multi-stage, digest-pinned, non-root runtime image
 .github/workflows/ci.yml      lint, type check, tests, dependency audit, secret scan, SAST, image scan
 ```
@@ -637,6 +657,8 @@ Dockerfile                    multi-stage, digest-pinned, non-root runtime image
 make check    # ruff lint and format check, mypy --strict, pytest with coverage gate, pip-audit
 make eval     # evaluation suites against evals/baseline.json (see Evaluations)
 make sast     # Semgrep (python, security-audit and secrets rule sets) in Docker
+make web-check  # web: format, lint, strict types, unit tests with coverage, npm audit
+make web-e2e    # web: browser and accessibility tests on a throwaway stack (see Web app)
 make docker   # build the container image
 make format   # apply formatting and safe lint fixes
 ```
@@ -650,6 +672,8 @@ make format   # apply formatting and safe lint fixes
 | Contract tests | Every behavioural case runs over both REST and gRPC, and both transports must return byte-identical images |
 | Injection attack images | Generated images with visible, low-contrast, tiny, downscale-revealed and metadata payloads must be quarantined by the real OCR scanner; benign documents, signs and photos must stay clean |
 | Attack regressions | Transform and decompression bombs, disallowed formats, polyglot files, the authentication and authorization matrix, filename fuzzing, log-injection attempts, and sandbox containment |
+| Web unit tests (Vitest) | Every page against a stubbed API: CSRF on unsafe requests, untrusted text rendered as text, URL values validated before use |
+| Browser tests (Playwright) | Sign-in by emailed link, upload to ready and to quarantined, search with filters, transforms and downloads, API keys and sign-out on the real stack; axe finds no WCAG 2.2 A/AA violation on any page |
 
 Every REST route and every gRPC method must require authentication unless it is explicitly listed as public.
 
@@ -681,6 +705,8 @@ CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a we
 - gitleaks secret scanning;
 - Semgrep static analysis;
 - the evaluation gate (`make eval` with `--require-db`) against the committed baseline;
+- the web app's checks (`make web-check`, a stale-OpenAPI check and a build) and its browser tests (`make web-e2e`
+  with Postgres and Mailpit service containers);
 - a container build followed by a Trivy scan that fails on fixable high or critical vulnerabilities.
 
 Every third-party GitHub Action is pinned to a full commit SHA, and Dependabot keeps those pins, Python dependencies
@@ -690,8 +716,8 @@ and base images current.
 
 | Milestone | Focus |
 |---|---|
-| M10 | Web accounts and the web app |
-| M11 | Web features (transforms, richer search, accessibility and browser tests) |
+| M10 | Web accounts and the web app (done) |
+| M11 | Web features (transforms, richer search, accessibility and browser tests) (in review) |
 | M12 | Server-side agent with human approvals |
 | M13 | Hosted launch (VM, Compose, Caddy) |
 | Backlog | Kubernetes, red-team regression suite, model choice |
