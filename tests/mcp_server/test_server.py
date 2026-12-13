@@ -10,13 +10,17 @@ from typing import Any
 
 import pytest
 from mcp import Client, types
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanKind, StatusCode
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from sightguard.client import ApiError
 from sightguard.mcp_server.server import build_server, http_app, main
+from sightguard.mcp_server.server import call as mcp_call
 from sightguard.mcp_server.settings import McpServerSettings, McpSettings
 from sightguard.tools.registry import TOOLS
+from tests.spans import named
 from tests.tools.fakes import ASSET, FakeImageApi
 
 TOKEN = "t" * 43
@@ -131,6 +135,35 @@ async def test_logs_carry_no_arguments(caplog: pytest.LogCaptureFixture) -> None
     [record] = [r for r in caplog.records if r.getMessage() == "mcp_tool_call"]
     assert "my-private-codename" not in repr(record.__dict__)
     assert record.__dict__["fields"]["outcome"] == "ok"
+
+
+@pytest.mark.anyio
+async def test_tool_calls_are_traced_under_our_rules(spans: InMemorySpanExporter) -> None:
+    """One span of ours per call; the SDK's own server spans are off (SR-40)."""
+    async with Client(build_server(FakeImageApi())) as client:
+        await client.call_tool("search_images", {"query": "my-private-codename"})
+        await client.call_tool("made_up_tool", {})
+    finished = spans.get_finished_spans()
+    assert [s.name for s in finished] == [
+        "execute_tool search_images",
+        "execute_tool unknown_tool",
+    ]
+    search, unknown = finished
+    assert search.kind is SpanKind.SERVER
+    assert search.attributes is not None
+    assert search.attributes["sightguard.tool.outcome"] == "ok"
+    assert unknown.status.status_code is StatusCode.ERROR
+    exported = "".join(s.to_json() for s in finished)
+    assert "my-private-codename" not in exported
+    assert "made_up_tool" not in exported
+
+
+def test_a_client_trace_context_is_linked_not_trusted(spans: InMemorySpanExporter) -> None:
+    caller = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    mcp_call(FakeImageApi(), "search_images", {"query": "x"}, {"traceparent": caller})
+    search = named(spans.get_finished_spans(), "execute_tool search_images")
+    assert search.parent is None
+    assert [f"{link.context.trace_id:032x}" for link in search.links] == [caller[3:35]]
 
 
 # --- HTTP transport ---------------------------------------------------------------------------

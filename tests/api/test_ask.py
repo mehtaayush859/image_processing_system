@@ -14,6 +14,8 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from prometheus_client import generate_latest
 from pydantic import SecretStr
 
 from sightguard.api.rest.app import create_app
@@ -22,6 +24,7 @@ from sightguard.config import IngestSettings, Settings
 from sightguard.ids import new_ulid
 from sightguard.ingest import IngestWorker, Preparer
 from sightguard.llm.provider import ChatMessage
+from sightguard.llm.traced import TracedProvider
 from sightguard.logs import JsonFormatter
 from sightguard.rag.answer import NOT_FOUND_ANSWER
 from sightguard.rag.service import RagService
@@ -38,6 +41,7 @@ from tests.embedders import ColourEmbedder
 from tests.images import text_png
 from tests.llm.scripted import ScriptedProvider, cite_first, source_ids
 from tests.preparers import clean, suspicious
+from tests.spans import named
 
 RED, BLUE = (220, 10, 10), (10, 10, 220)
 
@@ -98,7 +102,9 @@ def _client(settings: Settings, llm: ScriptedProvider, embedder: bool) -> Iterat
     service.search = SearchService(
         service.assets, settings.search, ColourEmbedder() if embedder else None
     )
-    service.rag = RagService(service.assets, service.search, llm, settings.rag, 256)
+    # Wrapped as build_provider wraps a real model, so the chat span and LLM metrics run too.
+    traced = TracedProvider(llm, "scripted")
+    service.rag = RagService(service.assets, service.search, traced, settings.rag, 256)
     try:
         with TestClient(create_app(settings, service)) as c:
             yield c
@@ -194,6 +200,32 @@ def test_answers_cite_the_images_they_came_from(
     [prompt] = llm.prompts
     assert source_ids(prompt) == [report]
     assert "Quarterly report due Friday" in prompt[-1].content
+
+
+def test_the_trace_shows_retrieval_and_the_answer_check_without_text(
+    client: TestClient, ingest: Ingest, alice: Tenant, spans: InMemorySpanExporter
+) -> None:
+    ingest(alice, text_png(RED, "Quarterly report due Friday"))
+    spans.clear()
+    ask(client, alice, "When is the report due?")
+    finished = spans.get_finished_spans()
+    server = named(finished, "POST /v1/ask")
+    rag = named(finished, "rag.ask")
+    retrieve = named(finished, "rag.retrieve")
+    rank = named(finished, "search.rank")
+    assert (rag.parent, retrieve.parent, rank.parent) == (
+        server.context,
+        rag.context,
+        retrieve.context,
+    )
+    assert rag.attributes is not None
+    assert rag.attributes["sightguard.rag.sources"] == 1
+    assert rag.attributes["sightguard.rag.grounded"] is True
+    assert rank.attributes is not None
+    assert rank.attributes["sightguard.search.results"] == 1
+    exported = "".join(s.to_json() for s in finished)
+    assert "Quarterly" not in exported
+    assert "report due" not in exported
 
 
 def test_the_vector_ranker_joins_when_an_embedder_is_configured(
@@ -383,3 +415,46 @@ def test_questions_are_audited_without_their_text(
         dump = str(conn.execute("SELECT * FROM audit_events").fetchall())
     assert rows == [("rag.ask", "ok")]
     assert "diagnosis" not in dump
+
+
+# --- telemetry (SR-40) ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def canary_answer(llm: ScriptedProvider) -> None:
+    llm.reply = lambda m: f"canaryanswer [{source_ids(m)[0]}]."
+
+
+@pytest.mark.usefixtures("canary_answer")
+def test_no_signal_carries_keys_image_text_queries_questions_or_answers(
+    client: TestClient,
+    ingest: Ingest,
+    alice: Tenant,
+    spans: InMemorySpanExporter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """End to end over upload, ingest, search, ask and a refused key: logs, spans and metrics
+    hold IDs, codes, counts and timings, never what users sent or what their images say."""
+    forged_key = "sg_" + "0" * 12 + "_" + "canaryforgedkey".ljust(43, "k")
+    spans.clear()
+    with caplog.at_level("DEBUG", logger="sightguard"):
+        asset = ingest(alice, text_png(RED, "canaryimagetext"))
+        query = {"query": "canaryimagetext"}  # the query is a canary too
+        found = client.post("/v1/search", json=query, headers=bearer(alice.search))
+        body = ask(client, alice, "canaryquestion: what is canaryimagetext?")
+        refused = client.get("/v1/assets?canaryparam=1", headers=bearer(forged_key))
+    assert found.status_code == 200, found.text
+    assert [hit["asset"]["id"] for hit in found.json()["items"]] == [asset]
+    assert body["answer"] == f"canaryanswer [{asset}]."  # every canary really went through
+    assert refused.status_code == 401
+
+    logs = "\n".join(JsonFormatter().format(r) for r in caplog.records)
+    exported = "".join(s.to_json() for s in spans.get_finished_spans())
+    metrics = generate_latest().decode()
+    assert {"chat scripted", "rag.ask", "search.rank", "ingest.job"} <= {
+        s.name for s in spans.get_finished_spans()
+    }
+    secrets = (alice.ask, alice.write, alice.search, forged_key)
+    for signal in (logs, exported, metrics):
+        assert "canary" not in signal
+        assert not [key for key in secrets if key.split("_")[2] in signal]

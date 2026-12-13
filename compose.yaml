@@ -1,5 +1,6 @@
 # Local development services. Values come from .env (copy .env.example); nothing secret is stored here.
 #   docker compose up -d --wait db
+#   docker compose --profile observability up -d   # Jaeger :16686, Prometheus :9090, Grafana :3000
 name: sightguard
 
 services:
@@ -25,6 +26,52 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # --- Observability (M9), development only: in-memory storage, no auth on Jaeger/Prometheus. ---
+  jaeger:
+    # Jaeger v2 receives OTLP directly (no Collector): SIGHTGUARD_TELEMETRY__OTLP_ENDPOINT=http://127.0.0.1:4317
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    profiles: [observability]
+    ports:
+      - "127.0.0.1:4317:4317"    # OTLP/gRPC in
+      - "127.0.0.1:16686:16686"  # UI
+    security_opt:
+      - no-new-privileges:true
+
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # the SightGuard processes run on the host
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    security_opt:
+      - no-new-privileges:true
+
+  grafana:
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${SIGHTGUARD_GRAFANA_ADMIN_PASSWORD:?set SIGHTGUARD_GRAFANA_ADMIN_PASSWORD (see .env.example)}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./deploy/observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./deploy/observability/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+    depends_on: [prometheus, jaeger]
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   pgdata:

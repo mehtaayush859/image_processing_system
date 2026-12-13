@@ -22,6 +22,7 @@ from sightguard.scan.settings import ScanSettings
 from sightguard.search.clip import CLIP_VISION_FILES, ClipImageEmbedder
 from sightguard.search.embedder import Embedding, ImageEmbedder
 from sightguard.search.settings import SearchSettings
+from sightguard.telemetry.stages import Stage, StageClock
 
 # Modules worth importing once in the forkserver, so each child starts with them loaded.
 PRELOAD = ("sightguard.scan.prepare",)
@@ -32,6 +33,7 @@ class Prepared:
     normalized: Normalized
     report: ScanReport
     embedding: Embedding | None = None  # set only for clean images with an embedder configured
+    stages: tuple[Stage, ...] = ()  # timings from the child, replayed as spans by the worker
 
 
 def verify_models(settings: ScanSettings, search: SearchSettings) -> None:
@@ -66,9 +68,15 @@ def prepare(
     data: bytes, limits: Limits, settings: ScanSettings, search: SearchSettings
 ) -> Prepared:
     """Decode within ``limits``, scan the pixels and metadata, embed if clean, re-encode."""
-    upload = decode_upload(data, limits)
-    report = build_scanner(settings).scan(upload.image, upload.metadata_text)
+    clock = StageClock()
+    with clock.stage("decode"):
+        upload = decode_upload(data, limits)
+    with clock.stage("scan"):
+        report = build_scanner(settings).scan(upload.image, upload.metadata_text, clock)
     embedding = None
     if report.verdict is Verdict.CLEAN and (embedder := build_embedder(search)) is not None:
-        embedding = embedder.embed_image(upload.image)
-    return Prepared(normalize_decoded(upload), report, embedding)
+        with clock.stage("embed"):
+            embedding = embedder.embed_image(upload.image)
+    with clock.stage("normalize"):
+        normalized = normalize_decoded(upload)
+    return Prepared(normalized, report, embedding, clock.stages)

@@ -27,6 +27,7 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Mapping
 from functools import partial
 from typing import Any, Final
 
@@ -43,6 +44,14 @@ from sightguard import __version__
 from sightguard.client import ApiClient
 from sightguard.logs import configure_logging, log_event
 from sightguard.mcp_server.settings import McpServerSettings
+from sightguard.telemetry.context import request_scope
+from sightguard.telemetry.setup import start_telemetry
+from sightguard.telemetry.tracing import (
+    Attributes,
+    TelemetryConfigError,
+    mark_error,
+    server_span,
+)
 from sightguard.tools.api import ImageApi, RestImageApi
 from sightguard.tools.registry import (
     TOOLS,
@@ -96,23 +105,56 @@ def build_server(api: ImageApi) -> Server[Any]:
     async def call_tool(
         _ctx: ServerRequestContext[Any], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
-        return await anyio.to_thread.run_sync(partial(call, api, params.name, params.arguments))
+        carrier = {k: v for k, v in (params.meta or {}).items() if isinstance(v, str)}
+        return await anyio.to_thread.run_sync(
+            partial(call, api, params.name, params.arguments, carrier)
+        )
 
-    return Server(
+    server: Server[Any] = Server(
         "sightguard",
         version=__version__,
         instructions=INSTRUCTIONS,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )
+    # The SDK's default tracing middleware parents spans on the client's context (baggage
+    # included), names them with the client's tool name and records exception messages.
+    # ``call`` traces tool calls under SightGuard's rules instead (SR-40).
+    server.middleware.clear()
+    return server
 
 
-def call(api: ImageApi, name: str, arguments: dict[str, Any] | None) -> types.CallToolResult:
-    """Run one tool call; every failure is an ``is_error`` result, never an exception."""
-    started = time.monotonic()
-    arguments = arguments or {}
+def call(
+    api: ImageApi,
+    name: str,
+    arguments: dict[str, Any] | None,
+    carrier: Mapping[str, str] | None = None,
+) -> types.CallToolResult:
+    """Run one tool call; every failure is an ``is_error`` result, never an exception.
+
+    Each call gets a request ID and an ``execute_tool <name>`` server span; a ``traceparent``
+    in the request's ``_meta`` (``carrier``) is linked, never trusted as the parent.
+    """
     tool = TOOLS_BY_NAME.get(name)
     label = tool.name if tool is not None else UNKNOWN_TOOL  # never echo a made-up name
+    attributes: Attributes = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": label}
+    with (
+        request_scope(),
+        server_span(
+            f"execute_tool {label}", carrier or {}, trust_incoming=False, attributes=attributes
+        ) as current,
+    ):
+        result, outcome = _run(api, tool, label, arguments or {})
+        current.set_attribute("sightguard.tool.outcome", outcome)
+        if result.is_error:
+            mark_error(current, outcome)
+        return result
+
+
+def _run(
+    api: ImageApi, tool: Tool[Any] | None, label: str, arguments: dict[str, Any]
+) -> tuple[types.CallToolResult, str]:
+    started = time.monotonic()
     canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), default=str)
     asset_id = arguments.get("asset_id") if tool is not None else None
     try:
@@ -140,7 +182,7 @@ def call(api: ImageApi, name: str, arguments: dict[str, Any] | None) -> types.Ca
                 type="image", data=base64.b64encode(image.data).decode(), mime_type="image/png"
             )
         )
-    return types.CallToolResult(content=content, is_error=is_error)
+    return types.CallToolResult(content=content, is_error=is_error), outcome
 
 
 class BearerAuth:
@@ -216,10 +258,11 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging()  # stderr: stdout belongs to the MCP protocol on stdio
     try:
         settings = McpServerSettings()
+        start_telemetry(settings.telemetry, "sightguard-mcp")
         server = build_server(_api(settings))
         if args.transport == "http":
             app = http_app(server, settings)
-    except (ValidationError, ValueError) as err:
+    except (ValidationError, ValueError, TelemetryConfigError) as err:
         print(f"error: {_config_error(err)}", file=sys.stderr)
         return 1
     log_event("mcp_server_started", transport=args.transport, manifest=manifest_sha256())

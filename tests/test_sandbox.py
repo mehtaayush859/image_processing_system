@@ -7,6 +7,9 @@ import threading
 import time
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+from prometheus_client import REGISTRY
 
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.imaging import Limits, Resize, TransformSpec, transform
@@ -77,3 +80,24 @@ def test_busy_when_all_slots_are_taken() -> None:
 def test_in_process_and_sandboxed_results_match() -> None:
     spec = TransformSpec(ops=(Resize(8, 8),))
     assert Sandbox(Limits()).run(marker_png(), spec) == transform(marker_png(), spec, Limits())
+
+
+def runs(outcome: str) -> float:
+    return REGISTRY.get_sample_value("sightguard_sandbox_runs_total", {"outcome": outcome}) or 0.0
+
+
+def test_runs_are_traced_and_counted_by_outcome(spans: InMemorySpanExporter) -> None:
+    ok, killed = runs("ok"), runs("resource_exhausted")
+    Sandbox(Limits()).run(marker_png(), TransformSpec())
+    assert code_of(Sandbox(FAST, target=sandbox_targets.sleep_forever)) is (
+        ErrorCode.RESOURCE_EXHAUSTED
+    )
+    assert (runs("ok"), runs("resource_exhausted")) == (ok + 1, killed + 1)
+    first, second = [s for s in spans.get_finished_spans() if s.name == "sandbox.run"]
+    assert first.attributes is not None
+    assert first.attributes["sightguard.input_bytes"] == len(marker_png())
+    assert first.status.status_code is not StatusCode.ERROR
+    assert second.status.status_code is StatusCode.ERROR
+    assert second.attributes is not None
+    assert second.attributes["sightguard.error_code"] == "resource_exhausted"
+    assert "time limit" not in second.to_json()  # the code, never the message

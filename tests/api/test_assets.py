@@ -504,3 +504,23 @@ def test_storage_mode_png_decodes(client: TestClient, worker: IngestWorker, alic
     content = client.get(f"/v1/assets/{asset_id}/content", headers=bearer(alice.ro)).content
     img = Image.open(io.BytesIO(content))
     assert img.getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_one_request_id_ties_the_upload_to_its_ingest(
+    client: TestClient, worker: IngestWorker, alice: Tenant, pg: PgUrls
+) -> None:
+    """N10: the ID the client sees finds the upload's and the worker's audit events (M9)."""
+    resp = client.post(
+        "/v1/assets",
+        files={"image": ("x.png", unique_png(), "application/octet-stream")},
+        headers=bearer(alice.rw),
+    )
+    assert resp.status_code == 202
+    request_id = resp.headers["x-request-id"]
+    drain(worker)
+    with psycopg.connect(pg.admin) as conn:
+        rows = conn.execute(
+            "SELECT action, transport FROM audit_events WHERE request_id = %s ORDER BY id",
+            (request_id,),
+        ).fetchall()
+    assert rows == [("asset.create", "rest"), ("asset.ingest", "worker")]

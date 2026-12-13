@@ -12,6 +12,7 @@ import pytest
 
 from sightguard.auth import Scope, generate_key
 from sightguard.client import JSON_REPLY_LIMIT, ApiClient, ApiError, api_base
+from sightguard.telemetry.tracing import span
 from sightguard.tools.api import RestImageApi
 from tests.images import marker_png
 from tests.llm.fake_server import FakeServer, Received, Reply, fake_server, json_reply
@@ -176,3 +177,16 @@ def test_base_url_rules(url: str) -> None:
 def test_base_url_allows_tls_anywhere_and_plain_http_on_loopback() -> None:
     assert api_base("https://api.example.com/") == "https://api.example.com"
     assert api_base("http://[::1]:8000") == "http://[::1]:8000"
+
+
+def test_requests_carry_the_trace_context_but_never_baggage(server: FakeServer) -> None:
+    server.reply = lambda _: json_reply({"items": [], "rankers": ["keyword"]})
+    with span("execute_tool search_images") as current:
+        rest(server).search("roadmap", 3)
+    [request] = server.received
+    headers = {name.lower(): value for name, value in request.headers.items()}
+    context = current.get_span_context()
+    assert headers["traceparent"] == (
+        f"00-{context.trace_id:032x}-{context.span_id:016x}-{context.trace_flags:02x}"
+    )
+    assert "baggage" not in headers

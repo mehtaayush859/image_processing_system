@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sightguard.llm.settings import LlmSettings
+from sightguard.telemetry.settings import TelemetrySettings
 
 
 class AgentSettings(BaseModel):
@@ -32,3 +33,4 @@ class AgentCliSettings(BaseSettings):
 
     llm: LlmSettings = Field(default_factory=LlmSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
+    telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)

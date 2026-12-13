@@ -23,6 +23,7 @@ from sightguard.scan.model import Finding, ScanReport, Source, TextLine, Verdict
 from sightguard.scan.rules import MAX_EXCERPT, RULESET_VERSION, combine, match_rules, normalize_text
 from sightguard.scan.settings import ScanSettings
 from sightguard.scan.views import render
+from sightguard.telemetry.stages import StageClock
 
 HIDDEN_TEXT_WEIGHT = 0.4  # alone below the default threshold; with any rule match, above it
 HIDDEN_MIN_WORDS = 3  # fewer new words is OCR noise, not hidden text
@@ -109,14 +110,20 @@ class Scanner:
         classifier = self.classifier.name if self.classifier else "none"
         return f"{RULESET_VERSION};ocr={self.ocr.name};classifier={classifier}"
 
-    def scan(self, image: Image.Image, metadata_text: Sequence[str]) -> ScanReport:
-        """Scan the decoded image and its metadata text; raises if OCR or the classifier fail."""
+    def scan(
+        self, image: Image.Image, metadata_text: Sequence[str], clock: StageClock | None = None
+    ) -> ScanReport:
+        """Scan the decoded image and its metadata text; raises if OCR or the classifier fail.
+
+        ``clock`` times each OCR view and the classifier (``scan.ocr.<view>``, ``scan.classifier``).
+        """
+        clock = clock or StageClock()
         findings = _Findings()
         risk = 0.0
         texts: dict[str, tuple[Source, list[str]]] = {}  # distinct text -> where it was seen
         native_words: set[str] = set()
         native_text = ""
-        for label, text, confident in self._read_views(image):
+        for label, text, confident in self._read_views(image, clock):
             weights = []
             for match in match_rules(text):
                 findings.add(match.rule, Source.OCR, [label], match.weight, match.excerpt)
@@ -138,11 +145,12 @@ class Scanner:
             risk = max(risk, combine(m.weight for m in matches))
             texts.setdefault(value, (Source.METADATA, []))
         if self.classifier is not None:
-            risk = max(risk, _classify(self.classifier, texts, findings))
+            with clock.stage("scan.classifier"):
+                risk = max(risk, _classify(self.classifier, texts, findings))
         verdict = Verdict.QUARANTINED if risk >= self.settings.threshold else Verdict.CLEAN
         return ScanReport(round(risk, 4), verdict, findings.result(), self.version, native_text)
 
-    def _read_views(self, image: Image.Image) -> list[tuple[str, str, str]]:
+    def _read_views(self, image: Image.Image, clock: StageClock) -> list[tuple[str, str, str]]:
         """Per view (native first): its label, the text of lines above ``min_confidence`` (for
         the rules) and of lines above ``HIDDEN_MIN_CONFIDENCE`` (for hidden-text detection)."""
         rgb = image.convert("RGB")  # once, not per view
@@ -151,11 +159,9 @@ class Scanner:
             rendered = render(rgb, view, self.settings.max_ocr_side)
             if rendered is None:
                 continue
-            kept = [
-                line
-                for line in self.ocr.read(rendered)
-                if line.confidence >= self.settings.min_confidence
-            ]
+            with clock.stage(f"scan.ocr.{view.label}"):  # labels come from settings, not input
+                lines = self.ocr.read(rendered)
+            kept = [line for line in lines if line.confidence >= self.settings.min_confidence]
             confident = (line.text for line in kept if line.confidence >= HIDDEN_MIN_CONFIDENCE)
             out.append((view.label, "\n".join(line.text for line in kept), "\n".join(confident)))
         return out

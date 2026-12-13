@@ -23,6 +23,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from opentelemetry import trace
+
 from sightguard.assets import AssetService, Caller
 from sightguard.auth import Scope
 from sightguard.errors import ErrorCode, SightGuardError
@@ -33,6 +35,7 @@ from sightguard.rag.context import Source, build_messages, fit_sources
 from sightguard.rag.settings import RagSettings
 from sightguard.search.service import KEYWORD, VECTOR, SearchRequest, SearchService
 from sightguard.storage.search import SearchHit, SearchIndexRepository
+from sightguard.telemetry.tracing import span
 
 MAX_QUESTION_CHARS = 500
 
@@ -77,19 +80,29 @@ class RagService:
             log_event("rag_busy", logging.WARNING, key_id=caller.principal.key_id)
             raise SightGuardError(ErrorCode.BUSY, "too many questions in progress; retry shortly")
         try:
-            return self._answer(caller, owner, question, self._provider)
+            with span("rag.ask"):
+                return self._answer(caller, owner, question, self._provider)
         finally:
             self._slots.release()
 
     def _answer(self, caller: Caller, owner: str, question: str, provider: LlmProvider) -> Answer:
         started = time.perf_counter()
-        hits, sources, rankers = self._retrieve(caller, owner, question)
+        with span("rag.retrieve"):
+            hits, sources, rankers = self._retrieve(caller, owner, question)
         completion: Completion | None = None
         checked: CheckedAnswer = not_found()
         if sources:
             messages = build_messages(question, sources)
             completion = provider.complete(messages, self._max_output_tokens)
             checked = check(completion.text, frozenset(s.asset_id for s in sources))
+        trace.get_current_span().set_attributes(
+            {
+                "sightguard.rag.sources": len(sources),
+                "sightguard.rag.citations": len(checked.citations),
+                "sightguard.rag.invalid_citations": checked.invalid_citations,
+                "sightguard.rag.grounded": checked.grounded,
+            }
+        )
         log_event(
             "rag_ask",
             key_id=caller.principal.key_id,

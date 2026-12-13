@@ -8,7 +8,7 @@ asset by ID alone. Queries use server-side parameters only, never string formatt
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 
 import psycopg
@@ -20,6 +20,8 @@ from sightguard.auth import ApiKeyRecord, Scope
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import new_ulid
 from sightguard.scan.model import Finding, ScanReport, Source, Verdict
+from sightguard.telemetry.context import current_request_id
+from sightguard.telemetry.tracing import current_traceparent
 
 OWNER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")  # same rule as the owners CHECK
 _QUOTA_LOCK_CLASS = 1  # two-int advisory-lock space, separate from the migration lock
@@ -80,6 +82,8 @@ class Job:
     asset_id: str
     owner_id: str
     attempts: int
+    request_id: str | None = None  # of the upload that queued it (correlation, M9)
+    traceparent: str | None = None  # the upload's span, linked from the worker's trace
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +97,7 @@ class AuditEvent:
     owner_id: str | None = None
     asset_id: str | None = None
     client_ip: str | None = None  # must already be a valid IP literal (or None)
+    request_id: str | None = field(default_factory=current_request_id)
 
 
 def _returned[T](row: T | None) -> T:
@@ -342,8 +347,15 @@ class JobRepository:
         self._conn = conn
 
     def enqueue(self, asset_id: str) -> None:
-        """Called in the transaction that inserts the asset, so neither exists without the other."""
-        self._conn.execute("INSERT INTO ingest_jobs (asset_id) VALUES (%s)", (asset_id,))
+        """Called in the transaction that inserts the asset, so neither exists without the other.
+
+        Stores the current request ID and span so the worker's logs, audit events and trace can
+        be tied back to the upload (M9).
+        """
+        self._conn.execute(
+            "INSERT INTO ingest_jobs (asset_id, request_id, traceparent) VALUES (%s, %s, %s)",
+            (asset_id, current_request_id(), current_traceparent()),
+        )
 
     def claim(self, lease_seconds: float, max_attempts: int) -> Job | None:
         """Take the next due job, or a crashed worker's job whose lease expired.
@@ -361,7 +373,7 @@ class JobRepository:
             "  WHERE (state = 'queued' AND run_after <= now()) "
             "     OR (state = 'running' AND locked_until < now() AND attempts < %s) "
             "  ORDER BY run_after LIMIT 1 FOR UPDATE SKIP LOCKED"
-            ") RETURNING j.asset_id, a.owner_id, j.attempts",
+            ") RETURNING j.asset_id, a.owner_id, j.attempts, j.request_id, j.traceparent",
             (lease_seconds, max_attempts),
         ).fetchone()
         return None if row is None else Job(*row)
@@ -373,7 +385,8 @@ class JobRepository:
             "last_error = 'lease_expired', updated_at = now() "
             "FROM assets AS a "
             "WHERE a.id = j.asset_id AND j.state = 'running' AND j.locked_until < now() "
-            "AND j.attempts >= %s RETURNING j.asset_id, a.owner_id, j.attempts",
+            "AND j.attempts >= %s "
+            "RETURNING j.asset_id, a.owner_id, j.attempts, j.request_id, j.traceparent",
             (max_attempts,),
         ).fetchall()
         return [Job(*row) for row in rows]
@@ -406,8 +419,8 @@ class AuditRepository:
         event_id = new_ulid()
         self._conn.execute(
             "INSERT INTO audit_events "
-            "(id, action, outcome, transport, key_id, owner_id, asset_id, client_ip) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            "(id, action, outcome, transport, key_id, owner_id, asset_id, client_ip, request_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 event_id,
                 event.action,
@@ -417,6 +430,7 @@ class AuditRepository:
                 event.owner_id,
                 event.asset_id,
                 event.client_ip,
+                event.request_id,
             ),
         )
         return event_id

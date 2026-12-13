@@ -14,12 +14,16 @@ from dataclasses import dataclass
 
 import psycopg
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from sightguard.logs import LOGGER
 from sightguard.storage.db import APP_ROLE, WORKER_ROLE
 from sightguard.storage.scratch import scratch_database
+from tests import spans as span_support
+
+span_support.install()
 
 ADMIN_URL_ENV = "SIGHTGUARD_TEST_ADMIN_DATABASE_URL"
 
@@ -38,6 +42,13 @@ def restore_logging() -> Iterator[None]:
     saved = (LOGGER.handlers[:], LOGGER.level, LOGGER.propagate)
     yield
     LOGGER.handlers[:], LOGGER.level, LOGGER.propagate = saved
+
+
+@pytest.fixture
+def spans() -> InMemorySpanExporter:
+    """Finished spans of this test only (the SDK is installed once per session)."""
+    span_support.EXPORTER.clear()
+    return span_support.EXPORTER
 
 
 @pytest.fixture(scope="session")
