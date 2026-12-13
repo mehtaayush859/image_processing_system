@@ -294,6 +294,7 @@ def _ask_routes(v1: APIRouter) -> None:
 
 def create_app(settings: Settings, service: ImageService | None = None) -> FastAPI:
     svc = service or ImageService(settings)
+    svc.start_agent()  # the REST server owns web agent runs (M12); gRPC never starts them
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

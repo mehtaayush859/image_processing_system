@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -21,9 +21,11 @@ from sightguard.client import ApiError
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.rag.service import RagService
 from sightguard.search.service import SearchRequest, SearchService
-from sightguard.service import ImageService
 from sightguard.storage.repositories import AssetRecord
 from sightguard.tools.api import Png, png_from_bytes
+
+if TYPE_CHECKING:  # the service builds the web agent, which builds this: import for types only
+    from sightguard.service import ImageService
 
 
 @contextmanager

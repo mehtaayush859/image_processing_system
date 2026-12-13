@@ -192,7 +192,7 @@ class Agent:
         ``unavailable`` when the model fails (fail closed, no silent retry).
         """
         confirm = self._confirm
-        session = self._new_session(task)
+        session = self.new_session(task)
         with self._traced_segment(session):
             self._advance(session)
             while session.result is None:
@@ -205,10 +205,31 @@ class Agent:
         return session.result
 
     def start(self, task: str) -> AgentSession:
-        """Begin ``task`` and work until it ends or pauses for approval (``session.pending``).
+        """``begin(new_session(task))``. Raises like ``run``."""
+        return self.begin(self.new_session(task))
 
-        Raises like ``run``."""
-        session = self._new_session(task)
+    def new_session(self, task: str) -> AgentSession:
+        """A session for ``task``, before any work: a caller can hold it and watch its events
+        while ``begin`` runs elsewhere. Raises ``invalid_request`` for an empty or overlong
+        task."""
+        task = task.strip()
+        if not 1 <= len(task) <= MAX_TASK_CHARS:
+            raise SightGuardError(
+                ErrorCode.INVALID_REQUEST, f"task must be 1-{MAX_TASK_CHARS} chars"
+            )
+        started = self._clock()
+        return AgentSession(
+            id=secrets.token_hex(8),
+            started=started,
+            deadline=started + self._settings.wall_seconds,
+            messages=[ChatMessage(Role.SYSTEM, SYSTEM_PROMPT), ChatMessage(Role.USER, task)],
+        )
+
+    def begin(self, session: AgentSession) -> AgentSession:
+        """Work on a new session until it ends (``session.result``) or pauses for approval
+        (``session.pending``). Raises ``unavailable`` when the model fails."""
+        if session.steps or session.result is not None or session.awaiting is not None:
+            raise ValueError("the session has already begun")
         with self._traced_segment(session):
             self._advance(session)
         return session
@@ -225,20 +246,6 @@ class Agent:
         return session
 
     # --- session lifecycle ---------------------------------------------------------------------
-
-    def _new_session(self, task: str) -> AgentSession:
-        task = task.strip()
-        if not 1 <= len(task) <= MAX_TASK_CHARS:
-            raise SightGuardError(
-                ErrorCode.INVALID_REQUEST, f"task must be 1-{MAX_TASK_CHARS} chars"
-            )
-        started = self._clock()
-        return AgentSession(
-            id=secrets.token_hex(8),
-            started=started,
-            deadline=started + self._settings.wall_seconds,
-            messages=[ChatMessage(Role.SYSTEM, SYSTEM_PROMPT), ChatMessage(Role.USER, task)],
-        )
 
     def _unpause(self, session: AgentSession) -> None:
         """Waiting for a person is not work: move the deadline by the time spent paused."""

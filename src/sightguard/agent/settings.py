@@ -23,6 +23,24 @@ class AgentSettings(BaseModel):
     wall_seconds: float = Field(default=120.0, gt=0, le=3_600)
 
 
+class AgentWebSettings(AgentSettings):
+    """The web agent (M12): the per-run budgets above, plus limits for the whole server.
+
+    Read by the API as ``SIGHTGUARD_AGENT__*``; the agent runs only when a model is configured
+    (``SIGHTGUARD_LLM__PROVIDER``)."""
+
+    # Runs doing model or tool work at once, across all users; more are refused as busy.
+    max_concurrent_runs: int = Field(default=2, ge=1, le=32)
+    # How long an Approve / Deny card stays valid; the run then ends as expired.
+    approval_seconds: float = Field(default=600.0, ge=10, le=3_600)
+    # How long a finished run's answer and images stay in memory to be read (then gone).
+    keep_seconds: float = Field(default=900.0, ge=60, le=86_400)
+    # Images the tools made, per run (each one is also capped by the transform limits).
+    max_output_bytes: int = Field(default=16 * 1024 * 1024, ge=1024 * 1024, le=256 * 1024 * 1024)
+    max_runs_in_memory: int = Field(default=200, ge=1, le=10_000)
+    runs_per_hour: int = Field(default=20, ge=1, le=1_000)  # per user
+
+
 class AgentCliSettings(BaseSettings):
     """What ``sightguard agent`` reads from the environment. The agent talks to the model
     directly and to SightGuard only through the REST API with its own key."""
