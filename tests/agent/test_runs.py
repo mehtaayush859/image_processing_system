@@ -19,7 +19,7 @@ from sightguard.auth import Scope
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.llm.provider import ChatMessage, Completion, LlmProvider
 from sightguard.service import ImageService
-from sightguard.storage.agent_runs import RunStatus
+from sightguard.storage.agent_runs import AgentRunRepository, RunStatus
 from tests.agent.stack import Library, blob_dir, caller, library, new_owner, service, worker_db
 from tests.agent.test_loop import calls, script
 from tests.conftest import PgUrls
@@ -345,3 +345,68 @@ def test_images_past_the_byte_cap_are_refused(
 
 def test_the_agent_never_gets_write_access() -> None:
     assert Scope.ASSETS_WRITE not in AGENT_SCOPES
+
+
+def test_a_full_memory_forgets_the_oldest_ended_run(pg: PgUrls, service: ImageService) -> None:
+    runs = make_runs(service, script("first", "second"), max_runs_in_memory=1)
+    alice, bob = web(new_owner(pg)), web(new_owner(pg))
+    first = settled(runs, alice, runs.create(alice, "one").id)
+    settled(runs, bob, runs.create(bob, "two").id)
+    assert runs.get(alice, first.id).answer is None  # dropped from memory; status from the table
+    assert runs.get(alice, first.id).status is RunStatus.DONE
+
+
+def test_a_full_memory_of_active_runs_is_busy(
+    pg: PgUrls, service: ImageService, library: Library
+) -> None:
+    owner = new_owner(pg)
+    mine = library.add(owner, text_png((200, 0, 0), "chart"))
+    runs = make_runs(
+        service,
+        script(calls(("make_thumbnail", {"asset_id": mine, **THUMB}))),
+        max_runs_in_memory=1,
+    )
+    settled(runs, web(owner), runs.create(web(owner), "thumbnail it").id)  # waits for a person
+    assert code(lambda: runs.create(web(new_owner(pg)), "mine")) is ErrorCode.BUSY
+
+
+def test_an_unaudited_approval_puts_the_card_back(
+    pg: PgUrls, service: ImageService, library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = new_owner(pg)
+    mine = library.add(owner, text_png((200, 0, 0), "chart"))
+    runs = make_runs(
+        service, script(calls(("make_thumbnail", {"asset_id": mine, **THUMB})), "Done.")
+    )
+    who = web(owner)
+    run_id = runs.create(who, "thumbnail it").id
+    pending = settled(runs, who, run_id).pending
+    assert pending is not None
+    assert service.assets is not None
+    real_record = service.assets.record
+
+    def storage_down(_: object) -> None:
+        raise SightGuardError(ErrorCode.UNAVAILABLE, "storage unavailable")
+
+    monkeypatch.setattr(service.assets, "record", storage_down)
+    assert code(lambda: runs.decide(who, run_id, pending.call_id, approve=True)) is (
+        ErrorCode.UNAVAILABLE
+    )
+    still = runs.get(who, run_id)
+    assert still.pending is not None
+    assert still.pending.call_id == pending.call_id  # nothing ran; the same card is valid
+    monkeypatch.setattr(service.assets, "record", real_record)
+    runs.decide(who, run_id, pending.call_id, approve=True)
+    assert settled(runs, who, run_id).status is RunStatus.DONE
+
+
+def test_a_refused_row_does_not_stop_the_run(
+    pg: PgUrls, service: ImageService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: object) -> bool:
+        raise psycopg.errors.CheckViolation("refused")
+
+    runs = make_runs(service, script("Fine."))
+    monkeypatch.setattr(AgentRunRepository, "update", refuse)
+    who = web(new_owner(pg))
+    assert settled(runs, who, runs.create(who, "hi").id).answer == "Fine."

@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+import psycopg
+
 from sightguard.agent.loop import MAX_TASK_CHARS, Agent, AgentSession, ToolEvent
 from sightguard.agent.service_api import ServiceImageApi
 from sightguard.agent.settings import AgentWebSettings
@@ -207,9 +209,7 @@ class AgentRuns:
         self._sweep()
         with self._lock:
             running = sum(r.status is RunStatus.RUNNING for r in self._runs.values())
-            if running >= self._settings.max_concurrent_runs or (
-                len(self._runs) >= self._settings.max_runs_in_memory
-            ):
+            if running >= self._settings.max_concurrent_runs or not self._make_room():
                 log_event("agent_busy", logging.WARNING, running=running)
                 raise SightGuardError(ErrorCode.BUSY, "the agent is busy; retry shortly")
         run_id = new_ulid()
@@ -255,6 +255,7 @@ class AgentRuns:
             if run is None or run.owner_id != owner:
                 raise SightGuardError(ErrorCode.NOT_FOUND, NOT_FOUND_MESSAGE)
             pending = run.session.pending
+            card = (run.call_id, run.expires, run.expires_at)
             valid = (
                 run.status is RunStatus.AWAITING_APPROVAL
                 and run.call_id is not None
@@ -267,7 +268,13 @@ class AgentRuns:
         if not valid:
             self._assets.record(caller.event(action, ErrorCode.CONFLICT, owner, asset_id))
             raise SightGuardError(ErrorCode.CONFLICT, STALE_DECISION)
-        self._assets.record(caller.event(action, "ok", owner, asset_id))
+        try:  # no decision runs unaudited
+            self._assets.record(caller.event(action, "ok", owner, asset_id))
+        except SightGuardError:
+            with self._lock:  # put the card back, so the person can try again
+                run.call_id, run.expires, run.expires_at = card
+                run.status = RunStatus.AWAITING_APPROVAL
+            raise
         self._persist(run, _progress(run.session, RunStatus.RUNNING))
         self._submit(run, lambda: run.agent.resume(run.session, approved=approve))
         return self._view(run)
@@ -275,6 +282,7 @@ class AgentRuns:
     def output(self, caller: Caller, run_id: str, n: int) -> Png:
         """Image ``n`` (1-based) a tool made in the caller's run, while the run is in memory."""
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
+        self._sweep()
         run = self._owned(owner, run_id)
         with self._lock:
             if run is None or not 1 <= n <= len(run.outputs):
@@ -366,8 +374,25 @@ class AgentRuns:
         try:
             with self._db.transaction() as conn:
                 AgentRunRepository(conn).update(run.owner_id, run.id, progress)
-        except SightGuardError as err:
+        except SightGuardError as err:  # storage down
             log_event("agent_run_unsaved", logging.WARNING, run=run.id, code=err.code.value)
+        except psycopg.Error as err:  # a constraint refused the row: a bug, but keep the run going
+            log_event("agent_run_unsaved", logging.ERROR, run=run.id, error=type(err).__name__)
+
+    def _make_room(self) -> bool:
+        """Under the lock: forget the oldest ended runs until one more fits. False when every run
+        held is still active (then nothing is dropped)."""
+        excess = len(self._runs) - self._settings.max_runs_in_memory + 1
+        if excess <= 0:
+            return True
+        ended = sorted(
+            (r for r in self._runs.values() if r.ended is not None), key=lambda r: r.ended or 0
+        )
+        if len(ended) < excess:
+            return False
+        for run in ended[:excess]:
+            del self._runs[run.id]
+        return True
 
     def _sweep(self) -> None:
         """Expire unanswered approvals and forget runs that ended ``keep_seconds`` ago."""
