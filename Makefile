@@ -1,4 +1,5 @@
-.PHONY: proto lint format type test audit sast check eval docker db-up db-down
+.PHONY: proto lint format type test audit sast check eval docker db-up db-down \
+	openapi web-install web-check web-build web-dev mail-up
 
 UV ?= uv
 
@@ -45,3 +46,24 @@ db-up:  # local Postgres + pgvector on 127.0.0.1 (needs .env: see .env.example)
 
 db-down:  # stop it; add -v by hand to also delete the data volume
 	docker compose down
+
+# --- web app (web/: Vite + React + TypeScript) ---
+
+openapi: proto  # regenerate the API contract and the web client's types after changing a REST route
+	$(UV) run --frozen python scripts/export_openapi.py web/openapi.json
+	cd web && npm run openapi
+
+web-install:  # exact versions from the lockfile; no install scripts run
+	cd web && npm ci --ignore-scripts
+
+web-check:  # format, lint (no raw HTML), strict types, tests with coverage, and a vulnerability audit
+	cd web && npm run check && npm audit --audit-level=high
+
+web-build:
+	cd web && npm run build
+
+web-dev:  # http://localhost:5173, proxying /v1 to the API on :8000
+	cd web && npm run dev
+
+mail-up:  # local mail catcher for sign-in links (inbox: http://127.0.0.1:8025)
+	docker compose --profile mail up -d mailpit
