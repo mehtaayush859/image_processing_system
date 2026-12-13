@@ -39,7 +39,7 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M9 | Observability: request IDs end to end, OpenTelemetry traces (API, worker, sandbox stages, model, RAG, agent, MCP), Prometheus metrics, a local Jaeger/Prometheus/Grafana stack; no user content in any signal | Complete |
 | M10 | Web accounts (magic-link sign-in, cookie sessions with CSRF, self-service API keys) and the web app (React + TypeScript) | Complete |
 | M11 | Web features: transforms and thumbnails in the browser, search filters and match reasons, browser and accessibility tests; faint-text scanner view; expired-credential cleanup | Complete |
-| M12 | Server-side agent on the Agent page: runs as the signed-in user, pauses for Approve/Deny before every side effect, keeps conversations in memory only | In review |
+| M12 | Server-side agent on the Agent page: runs as the signed-in user, pauses for Approve/Deny before every side effect, keeps conversations in memory only | Complete |
 | M13 | Hosted launch | Planned |
 
 ## Features
