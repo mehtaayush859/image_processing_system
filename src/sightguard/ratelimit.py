@@ -37,7 +37,7 @@ class RateLimits(BaseModel):
 class RateLimiter:
     def __init__(
         self,
-        per_minute: int,
+        per_minute: float,  # may be below 1, e.g. 5 an hour = 5 / 60
         burst: int,
         *,
         max_entries: int = DEFAULT_MAX_ENTRIES,

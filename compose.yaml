@@ -73,5 +73,19 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # --- Mail catcher (M10), development only: sign-in links land here instead of real inboxes. ---
+  mailpit:
+    # SIGHTGUARD_MAIL__HOST=127.0.0.1 SIGHTGUARD_MAIL__PORT=1025 SIGHTGUARD_MAIL__SECURITY=none
+    image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+    profiles: [mail]
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+      MP_MAX_MESSAGES: "200"
+    ports:
+      - "127.0.0.1:1025:1025"  # SMTP in
+      - "127.0.0.1:8025:8025"  # inbox UI
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   pgdata:

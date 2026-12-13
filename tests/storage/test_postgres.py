@@ -113,10 +113,20 @@ def raise_rollback(conn: psycopg.Connection) -> None:
 @pytest.mark.parametrize(
     "statement",
     [
-        "INSERT INTO owners (id, name) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'evil')",
-        "INSERT INTO api_keys (id, owner_id, key_hash, scopes) "
-        "VALUES ('aaaaaaaaaaaa', '01ARZ3NDEKTSV4RRFFQ69G5FAV', repeat('a', 64), '{}')",
-        "UPDATE api_keys SET revoked_at = NULL",
+        # M10 lets the app sign people up (INSERT owners, users, api_keys) and revoke keys
+        # (UPDATE api_keys.revoked_at only); everything else about keys and accounts stays fixed:
+        "UPDATE api_keys SET scopes = '{admin}'",
+        "UPDATE api_keys SET owner_id = owner_id",
+        "UPDATE api_keys SET expires_at = NULL",
+        "DELETE FROM api_keys",
+        "UPDATE owners SET name = 'x'",
+        "DELETE FROM owners",
+        "UPDATE users SET email = 'x@example.com'",
+        "UPDATE users SET disabled_at = NULL",  # only an operator may re-enable an account
+        "DELETE FROM users",
+        "UPDATE login_tokens SET expires_at = now() + interval '1 year'",
+        "DELETE FROM login_tokens",
+        "UPDATE sessions SET expires_at = now() + interval '1 year'",
         "UPDATE assets SET owner_id = owner_id",
         "UPDATE assets SET status = 'ready'",  # only the worker may (M4: quarantine bypass)
         "SELECT * FROM ingest_jobs",

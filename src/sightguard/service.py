@@ -1,11 +1,12 @@
 """Transport-agnostic application service shared by REST and gRPC (one behaviour, two APIs).
 
-``authorize`` is the single front door for every protected call:
+``authorize`` (API key) and ``authorize_session`` (web cookie, M10) are the front doors for every
+protected call. Both run the same steps:
 
-1. per-IP rate limit (before any key work, so brute force and audit writes are bounded),
-2. authenticate the API key (env list or Postgres, depending on the mode),
+1. per-IP rate limit (before any credential work, so brute force and audit writes are bounded),
+2. authenticate the credential (env list or Postgres for keys; the sessions table for cookies),
 3. check the scope (deny by default),
-4. per-key rate limit.
+4. per-credential rate limit.
 
 Denials are logged and, in storage mode, written to the audit log (SR-42).
 """
@@ -14,7 +15,10 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 
+from sightguard.accounts.mail import SmtpMailer
+from sightguard.accounts.service import AccountService, WebSession
 from sightguard.assets import AssetService, audit_ip
 from sightguard.auth import ApiKeyRecord, KeyLookup, KeyStore, Principal, Scope
 from sightguard.config import Settings
@@ -57,6 +61,7 @@ class ImageService:
         self.assets: AssetService | None = None
         self.search: SearchService | None = None
         self.rag: RagService | None = None
+        self.accounts: AccountService | None = None
         if settings.database_url is None or settings.blob_dir is None:
             self.keys = KeyStore.from_records(pepper, settings.api_keys)
             return
@@ -85,6 +90,8 @@ class ImageService:
             settings.rag,
             settings.llm.max_output_tokens,
         )
+        mailer = SmtpMailer(settings.mail) if settings.mail.host else None
+        self.accounts = AccountService(db, settings.web, mailer, pepper)
 
     def close(self) -> None:
         if self.db is not None:
@@ -98,6 +105,10 @@ class ImageService:
             RATE_LIMITED.labels(transport, kind).inc()
             raise
 
+    def limit_ip(self, client_ip: str | None, transport: str) -> None:
+        """The per-IP limit alone, for unauthenticated routes (sign-in)."""
+        self._limit(self.ip_limiter, client_ip or UNKNOWN_CLIENT, "ip", transport)
+
     def authorize(
         self,
         authorization: str | None,
@@ -105,12 +116,45 @@ class ImageService:
         transport: str,
         client_ip: str | None = None,
     ) -> Principal:
-        """Rate-limit, authenticate and check one scope. Header content is never logged."""
-        self._limit(self.ip_limiter, client_ip or UNKNOWN_CLIENT, "ip", transport)
+        """Rate-limit, authenticate an API key and check one scope. Headers are never logged."""
+        return self._authorize(
+            lambda: self.keys.authenticate(authorization), scope, transport, client_ip
+        )
+
+    def authorize_session(
+        self,
+        cookie_value: str,
+        scope: Scope | None,
+        transport: str,
+        client_ip: str | None = None,
+    ) -> WebSession:
+        """The same front door for a web session cookie. ``scope=None``: account routes, which
+        need a signed-in user but no data scope."""
+        accounts = self.accounts
+        if accounts is None:
+            raise SightGuardError(ErrorCode.UNAUTHENTICATED, "not signed in")
+        sessions: list[WebSession] = []
+
+        def authenticate() -> Principal:
+            sessions.append(accounts.authenticate(cookie_value))
+            return sessions[0].principal
+
+        self._authorize(authenticate, scope, transport, client_ip)
+        return sessions[0]
+
+    def _authorize(
+        self,
+        authenticate: Callable[[], Principal],
+        scope: Scope | None,
+        transport: str,
+        client_ip: str | None,
+    ) -> Principal:
+        self.limit_ip(client_ip, transport)
         principal: Principal | None = None
         try:
-            principal = self.keys.authenticate(authorization)
-            principal.require(scope)
+            principal = authenticate()
+            if scope is not None:
+                principal.require(scope)
         except SightGuardError as err:
             log_event("auth_denied", logging.WARNING, transport=transport, code=err.code)
             AUTH_DENIED.labels(transport, err.code.value).inc()

@@ -188,3 +188,56 @@ class AskOut(BaseModel):
     citations: list[str] = Field(description="IDs of your assets the answer is based on")
     sources: int = Field(description="How many of your images were read to answer")
     rankers: list[str] = Field(description="Retrieval rankers that ran: vector, keyword")
+
+
+# --- web accounts (M10) ----------------------------------------------------------------------
+
+KeyScopeName = Literal["transform", "assets:read", "assets:write", "search", "ask"]
+
+
+class MagicLinkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    email: str = Field(max_length=320)
+
+
+class MagicLinkOut(BaseModel):
+    status: Literal["sent"] = "sent"
+    message: str = "If the address can receive email, a sign-in link is on its way."
+
+
+class VerifyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    token: str = Field(max_length=64)
+
+
+class MeOut(BaseModel):
+    email: str
+    created_at: datetime
+    session_expires_at: datetime
+    csrf_token: str  # echo as X-CSRF-Token on POST/PUT/PATCH/DELETE; keep in memory only
+    scopes: list[KeyScopeName]
+
+
+class KeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: str = Field(min_length=1, max_length=40)
+    scopes: list[KeyScopeName] = Field(min_length=1, max_length=5)
+    expires_in_days: int | None = Field(default=None, ge=1, le=365)
+
+
+class KeyOut(BaseModel):
+    id: str
+    name: str | None
+    scopes: list[KeyScopeName]
+    created_at: datetime
+    expires_at: datetime | None
+    revoked_at: datetime | None
+
+
+class KeyListOut(BaseModel):
+    items: list[KeyOut]
+
+
+class CreatedKeyOut(BaseModel):
+    key: str  # shown once; only its HMAC is stored
+    info: KeyOut

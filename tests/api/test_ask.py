@@ -457,4 +457,4 @@ def test_no_signal_carries_keys_image_text_queries_questions_or_answers(
     secrets = (alice.ask, alice.write, alice.search, forged_key)
     for signal in (logs, exported, metrics):
         assert "canary" not in signal
-        assert not [key for key in secrets if key.split("_")[2] in signal]
+        assert not [key for key in secrets if key.split("_", 2)[2] in signal]
