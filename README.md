@@ -486,8 +486,9 @@ Before deploying, work through this list.
   sender (`SIGHTGUARD_MAIL__FROM_ADDRESS`). Mailpit is for development only.
 - Sign-up is open: keep the per-email link limit, the per-IP limit and `MAX_KEYS_PER_USER`, and watch `auth.link`
   and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
-- Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Give expired
-  `login_tokens` and `sessions` rows a cleanup job (none ships yet).
+- Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Run at least one worker:
+  it deletes expired `login_tokens` and `sessions` every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`; its
+  role sees only their `expires_at` column).
 
 **Operations**
 - Review a tool manifest change (the pinned hash in `tests/tools/test_registry.py`) as a security change: MCP hosts
@@ -496,7 +497,8 @@ Before deploying, work through this list.
   agent sessions that stop on budgets or loops (`agent_run` `stop`). Logs never contain
   questions, answers or image text; keep it that way in any log pipeline.
 - Keep CI gating on tests, pip-audit, gitleaks, Semgrep and Trivy, and rebuild images for OS security updates.
-- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no retention jobs.
+- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no retention jobs for
+  assets, accounts or audit events (expired sign-in credentials are purged).
 
 ## API reference
 

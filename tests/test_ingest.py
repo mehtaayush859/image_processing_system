@@ -599,3 +599,83 @@ def test_sandbox_stages_are_replayed_into_the_job_trace(
     assert scan.start_time is not None
     assert ocr.start_time is not None
     assert scan.start_time <= ocr.start_time
+
+
+# --- retention of expired sign-in credentials (M11 housekeeping) -----------------------------
+
+
+def credentials(admin: psycopg.Connection, expires_in: str) -> tuple[str, str]:
+    """A login token and a session that expire ``expires_in`` from now (negative: expired)."""
+    owner_id = OwnerRepository(admin).ensure(f"p-{new_ulid().lower()}")
+    user_id, session_id, token = new_ulid(), new_ulid(), secrets.token_hex(32)
+    email = f"{user_id.lower()}@example.com"
+    admin.execute(
+        "INSERT INTO users (id, owner_id, email) VALUES (%s, %s, %s)", (user_id, owner_id, email)
+    )
+    admin.execute(
+        "INSERT INTO login_tokens (token_hash, email, expires_at) "
+        "VALUES (%s, %s, now() + %s::interval)",
+        (token, email, expires_in),
+    )
+    admin.execute(
+        "INSERT INTO sessions (id, user_id, secret_hash, expires_at) "
+        "VALUES (%s, %s, %s, now() + %s::interval)",
+        (session_id, user_id, secrets.token_hex(32), expires_in),
+    )
+    return token, session_id
+
+
+def credentials_left(admin: psycopg.Connection, token: str, session_id: str) -> tuple[bool, bool]:
+    tokens = admin.execute("SELECT 1 FROM login_tokens WHERE token_hash = %s", (token,))
+    sessions = admin.execute("SELECT 1 FROM sessions WHERE id = %s", (session_id,))
+    return tokens.fetchone() is not None, sessions.fetchone() is not None
+
+
+def test_worker_purges_expired_tokens_and_sessions_and_keeps_live_ones(
+    worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection
+) -> None:
+    expired = credentials(admin, "-1 minute")
+    live = credentials(admin, "1 hour")
+    assert not make_worker(worker_db, blobs).run_once()
+    assert credentials_left(admin, *expired) == (False, False)
+    assert credentials_left(admin, *live) == (True, True)
+
+
+def test_purge_runs_at_most_once_per_interval(
+    worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection
+) -> None:
+    worker = make_worker(worker_db, blobs, IngestSettings(purge_interval_seconds=3600))
+    worker.run_once()  # the first pass purges at once
+    later = credentials(admin, "-1 minute")
+    worker.run_once()
+    assert credentials_left(admin, *later) == (True, True)  # not again within the hour
+
+
+def test_purge_can_be_turned_off(
+    worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection
+) -> None:
+    expired = credentials(admin, "-1 minute")
+    make_worker(worker_db, blobs, IngestSettings(purge_interval_seconds=0)).run_once()
+    assert credentials_left(admin, *expired) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # The worker may find expired rows and delete them, nothing else: never read a hash or
+        # an email, never extend or plant a session.
+        "SELECT secret_hash FROM sessions",
+        "SELECT user_id FROM sessions",
+        "SELECT token_hash FROM login_tokens",
+        "SELECT email FROM login_tokens",
+        "SELECT email FROM users",
+        "UPDATE sessions SET expires_at = now() + interval '1 year'",
+        "UPDATE login_tokens SET used_at = NULL",
+        "INSERT INTO sessions (id, user_id, secret_hash, expires_at) VALUES "
+        "('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV', repeat('0', 64), now())",
+        "DELETE FROM users",
+    ],
+)
+def test_worker_role_cannot_read_or_forge_credentials(worker_db: Database, statement: str) -> None:
+    with pytest.raises(errors.InsufficientPrivilege), worker_db.transaction() as conn:
+        conn.execute(statement)
