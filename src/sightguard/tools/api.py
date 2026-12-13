@@ -1,7 +1,9 @@
-"""The REST calls the tools need, behind a small port so the agent can be tested without HTTP.
+"""The calls the tools need, behind a small port so the agent can be tested without HTTP.
 
-``RestImageApi`` is the only implementation that ships: an API client holding its own key. The
-server stays the single authorisation chokepoint; nothing here decides who may see what.
+``RestImageApi`` is an API client holding its own key (CLI agent, MCP server). The web agent
+uses ``sightguard.agent.service_api.ServiceImageApi``, which calls the same services in-process
+as the signed-in user. Either way the service stays the single authorisation chokepoint; nothing
+here decides who may see what.
 """
 
 from __future__ import annotations
@@ -43,19 +45,24 @@ class ImageApi(Protocol):
         ...
 
 
+def png_from_bytes(data: bytes) -> Png:
+    """A PNG checked by magic bytes; its size read from the IHDR chunk."""
+    # Signature (8) + IHDR length (4) + "IHDR" (4) + width (4) + height (4).
+    if not data.startswith(PNG_MAGIC) or len(data) < 24 or data[12:16] != b"IHDR":
+        raise ApiError("bad_reply", "the server sent a malformed reply")
+    width, height = struct.unpack(">II", data[16:24])
+    return Png(data, width, height)
+
+
 def _png(value: object) -> Png:
-    """A base64 PNG from a reply, checked by magic bytes; size from its IHDR chunk."""
+    """A base64 PNG from a reply."""
     if not isinstance(value, str):
         raise ApiError("bad_reply", "the server sent a malformed reply")
     try:
         data = base64.b64decode(value, validate=True)
     except binascii.Error as err:
         raise ApiError("bad_reply", "the server sent a malformed reply") from err
-    # Signature (8) + IHDR length (4) + "IHDR" (4) + width (4) + height (4).
-    if not data.startswith(PNG_MAGIC) or len(data) < 24 or data[12:16] != b"IHDR":
-        raise ApiError("bad_reply", "the server sent a malformed reply")
-    width, height = struct.unpack(">II", data[16:24])
-    return Png(data, width, height)
+    return png_from_bytes(data)
 
 
 class RestImageApi:

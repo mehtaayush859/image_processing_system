@@ -38,8 +38,9 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M8 | Evaluation harness (`sightguard-eval`): scanner, retrieval, RAG and agent suites, JSON reports, a committed baseline and a CI regression gate | Complete |
 | M9 | Observability: request IDs end to end, OpenTelemetry traces (API, worker, sandbox stages, model, RAG, agent, MCP), Prometheus metrics, a local Jaeger/Prometheus/Grafana stack; no user content in any signal | Complete |
 | M10 | Web accounts (magic-link sign-in, cookie sessions with CSRF, self-service API keys) and the web app (React + TypeScript) | Complete |
-| M11 | Web features: transforms and thumbnails in the browser, search filters and match reasons, browser and accessibility tests; faint-text scanner view; expired-credential cleanup | In review |
-| M12 to M13 | Server-side agent with approvals, hosted launch | Planned |
+| M11 | Web features: transforms and thumbnails in the browser, search filters and match reasons, browser and accessibility tests; faint-text scanner view; expired-credential cleanup | Complete |
+| M12 | Server-side agent on the Agent page: runs as the signed-in user, pauses for Approve/Deny before every side effect, keeps conversations in memory only | In review |
+| M13 | Hosted launch | Planned |
 
 ## Features
 
@@ -84,6 +85,13 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   agent's own key. Every tool call is validated against a strict schema, loops and budgets stop runaway sessions,
   side effects need a "y" at the terminal, tool results reach the model as escaped untrusted data, and the answer
   may only cite images that a tool actually returned.
+- **Web agent:** the Agent page runs the same loop and tools on the server, as the signed-in user, with a principal
+  of its own (`agent:<run id>`: read, search, ask and transform, never upload or delete). Before every side effect
+  the run pauses and the page shows the exact validated arguments; only a click on Approve, quoting a single-use
+  random `call_id`, runs them. Unanswered cards expire after 10 minutes. Only a browser session may use it (an API
+  key gets 403). The task, tool results, answer and images stay in the server's memory and are dropped 15 minutes
+  after the run ends; the database keeps status, counts and a hash of the steps. One active run per user, a
+  per-user start rate and a server-wide cap bound the load.
 - **MCP server:** `sightguard-mcp` publishes the same tools to MCP hosts (Claude Desktop, IDEs) over stdio, or over
   local HTTP with a bearer token. The tool descriptions are pinned by hash, so any change is reviewed.
 - **Evaluation harness:** `sightguard-eval` measures the scanner (precision, recall, false-positive rate per attack
@@ -346,6 +354,9 @@ In the app, **Search** keeps its state in the URL (words or a similar image, upl
 says why each image matched (text match or looks similar, with its rank) and offers "Find similar" when image
 similarity is on. **Tools** rotates, flips, resizes, greyscales and thumbnails a local file or one of your ready
 images (the Transform link on an image) through `POST /v1/transform`; results are downloaded, never stored.
+**Agent** (needs `SIGHTGUARD_LLM__PROVIDER=ollama`) takes a task such as "make a thumbnail of my March invoice",
+lists each step, and stops with an Approve / Deny card before anything that makes an image; images it made are
+downloaded from the run while it is kept (15 minutes after it ends). Without a model the page says it is off.
 
 Browser tests (Playwright + axe, WCAG 2.2 A/AA) run the real API and worker on a scratch database
 (`scripts/e2e_stack.py`) and read sign-in links from Mailpit:
@@ -507,6 +518,17 @@ Before deploying, work through this list.
   it deletes expired `login_tokens` and `sessions` every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`; its
   role sees only their `expires_at` column).
 
+**Web agent**
+- Run exactly one REST process (no `--workers`, one replica): agent runs live in its memory. Starting the REST
+  server marks runs left open in `agent_runs` as `failed` (`server_restarted`); never point two REST processes at
+  one database while the agent is on. The gRPC server never starts the agent.
+- Size the model host for `SIGHTGUARD_AGENT__MAX_CONCURRENT_RUNS` agent runs plus `SIGHTGUARD_RAG__MAX_CONCURRENT`
+  Ask calls; keep `RUNS_PER_HOUR` low for open sign-up.
+- Set proxy and load-balancer limits on `/v1/agent/*` like any API route (runs are polled; no long requests).
+- Evaluate the deployed model with the agent suite (`sightguard-eval --model --suite agent`) before enabling it.
+- Alert on `agent_run_crashed`, `agent_busy`, `agent_runs_orphaned` and `agent_run_unsaved` logs, and on
+  `agent.approve`/`agent.deny` audit rows with outcome `conflict` in bulk (replayed or scripted approvals).
+
 **Operations**
 - Review a tool manifest change (the pinned hash in `tests/tools/test_registry.py`) as a security change: MCP hosts
   show tool descriptions to their models.
@@ -559,6 +581,17 @@ Asset routes exist only in storage mode. Another owner's asset is indistinguisha
 | `POST /v1/search` (JSON) | `search` | `query` (1-200 chars) or `similar_to` (asset ID); `limit` 1-50, `created_after`/`created_before` (with timezone), `max_risk`. Ready assets, best first, with RRF `score`, `vector_rank`, `keyword_rank` and the `rankers` that ran; 409 if `similar_to` has no embedding |
 | `POST /v1/ask` (JSON) | `ask` | `question` (1-500 chars). Returns `answer` (plain text), `grounded`, `citations` (asset IDs the answer cites), `sources` (images given to the model) and `rankers`; 503 `unavailable` without a model, `busy` at the concurrency cap |
 
+Web agent routes (storage mode with web accounts) take a **browser session only**: cookie, `X-CSRF-Token` and our
+`Origin` on POST. Any request with an `Authorization` header gets 403. Another user's run is 404.
+
+| Route | Result |
+|---|---|
+| `GET /v1/agent/runs` | `enabled` (a model is configured) and your runs still in memory, newest first |
+| `POST /v1/agent/runs` (`{"task"}`, 1-2000 chars) | 202 with the run (`running`); 409 `conflict` while you have an active run, 429 over the start rate, 503 `busy` at capacity or `unavailable` without a model |
+| `GET /v1/agent/runs/{id}` | Status, `steps` (tool, outcome, asset), `pending` (`call_id`, tool, validated `arguments`, `expires_at`) while `awaiting_approval`, `answer` and `citations` when `done`, `outputs`; after 15 minutes only the status |
+| `POST /v1/agent/runs/{id}/approve` or `/deny` (`{"call_id"}`) | 202; 409 `conflict` unless `call_id` is the one pending (used, replaced or expired) |
+| `GET /v1/agent/runs/{id}/outputs/{n}` | An image the run made: PNG attachment with `nosniff` and a sandbox CSP |
+
 ### gRPC
 
 The contract is defined in `proto/sightguard/v1/image_service.proto`:
@@ -589,6 +622,7 @@ and a `sightguard-error-code` trailing-metadata entry that contains the same cod
 | `not_found` | 404 | `NOT_FOUND` | No such asset for this owner |
 | `quota_exceeded` | 409 | `RESOURCE_EXHAUSTED` | Owner reached `max_assets_per_owner` |
 | `not_ready` | 409 | `FAILED_PRECONDITION` | Asset still processing, or rejected |
+| `conflict` | 409 | `ABORTED` | Agent: a run is already active, or the approval's `call_id` is not the pending one |
 | `rate_limited` | 429 | `RESOURCE_EXHAUSTED` | Rate limit hit; `Retry-After` header / `retry-after` trailer |
 | `busy` | 503 | `UNAVAILABLE` | All sandbox slots in use; retry later |
 | `unavailable` | 503 | `UNAVAILABLE` | Database, blob storage or language model unreachable (or no model configured) |
@@ -612,7 +646,8 @@ src/sightguard/
   rag/                        RAG: spotlighted prompt, answer sanitiser and citation check, ask service
   client.py                   REST client shared by the CLI, the agent and the MCP server (URL rules, size caps)
   tools/                      tool registry (strict argument models, minimal results, pinned manifest) + REST adapter
-  agent/                      agent loop (checks, budgets, confirmation, untrusted results) and the agent CLI
+  agent/                      agent loop (checks, budgets, pause for approval, untrusted results), the agent CLI,
+                              and the web agent (runs.py: background runs as the user; service_api.py: in-process tools)
   mcp_server/                 MCP server (stdio or loopback HTTP with bearer auth) over the tool registry
   evals/                      evaluation suites, datasets (data/*.json), metrics, reports, baseline gate, CLI
   netutil.py                  loopback check and the hardened HTTP opener

@@ -15,6 +15,8 @@ import {
   rawFetch,
   setCsrfToken,
   unwrap,
+  type AgentRun,
+  type AgentRunList,
   type Asset,
   type AssetPage,
   type Me,
@@ -31,10 +33,13 @@ export const keys = {
   scan: (id: string) => ["assets", id, "scan"] as const,
   apiKeys: ["api-keys"] as const,
   search: (body: SearchBody | null) => ["search", body] as const,
+  agentRuns: ["agent-runs"] as const,
+  agentRun: (id: string) => ["agent-runs", id] as const,
 };
 
 export const PAGE_SIZE = 24;
 export const POLL_MS = 2000;
+export const AGENT_POLL_MS = 1000;
 
 export const isPending = (asset: Asset): boolean => asset.status === "received";
 
@@ -250,4 +255,72 @@ export function useRevokeKey() {
       unwrap(api.DELETE("/v1/keys/{key_id}", { params: { path: { key_id: id } } })),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.apiKeys }),
   });
+}
+
+// --- agent --------------------------------------------------------------------------------------
+
+export const isActive = (run: AgentRun): boolean =>
+  run.status === "running" || run.status === "awaiting_approval";
+
+const OFF: AgentRunList = { enabled: false, items: [] };
+
+/** Whether the agent is on, and the user's recent runs (404: this server has no agent routes). */
+export function useAgentRuns() {
+  return useQuery({
+    queryKey: keys.agentRuns,
+    queryFn: async (): Promise<AgentRunList> => {
+      try {
+        return await unwrap(api.GET("/v1/agent/runs"));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return OFF;
+        throw error;
+      }
+    },
+  });
+}
+
+/** One run, polled while it is working or waiting (a card can expire while it waits). */
+export function useAgentRun(id: string | null) {
+  return useQuery({
+    queryKey: keys.agentRun(id ?? ""),
+    queryFn: id
+      ? () => unwrap(api.GET("/v1/agent/runs/{run_id}", { params: { path: { run_id: id } } }))
+      : skipToken,
+    refetchInterval: (query) =>
+      query.state.data && isActive(query.state.data) ? AGENT_POLL_MS : false,
+  });
+}
+
+export function useStartRun() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (task: string) => unwrap(api.POST("/v1/agent/runs", { body: { task } })),
+    onSuccess: (run) => {
+      client.setQueryData(keys.agentRun(run.id), run);
+      return client.invalidateQueries({ queryKey: keys.agentRuns, exact: true });
+    },
+  });
+}
+
+export function useDecide() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ run, callId, approve }: { run: string; callId: string; approve: boolean }) =>
+      unwrap(
+        api.POST(approve ? "/v1/agent/runs/{run_id}/approve" : "/v1/agent/runs/{run_id}/deny", {
+          params: { path: { run_id: run } },
+          body: { call_id: callId },
+        }),
+      ),
+    onSuccess: (run) => {
+      client.setQueryData(keys.agentRun(run.id), run);
+    },
+    // A stale card (409) or any other failure: show the run as it is now.
+    onError: (_, { run }) => client.invalidateQueries({ queryKey: keys.agentRun(run) }),
+  });
+}
+
+/** The bytes of image ``n`` a run made (cookie auth, so not a plain link). */
+export async function fetchAgentOutput(runId: string, n: number): Promise<Blob> {
+  return (await rawFetch(`/v1/agent/runs/${runId}/outputs/${String(n)}`)).blob();
 }

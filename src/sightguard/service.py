@@ -19,12 +19,15 @@ from collections.abc import Callable
 
 from sightguard.accounts.mail import SmtpMailer
 from sightguard.accounts.service import AccountService, WebSession
+from sightguard.agent.runs import AgentRuns
+from sightguard.agent.service_api import ServiceImageApi
 from sightguard.assets import AssetService, audit_ip
 from sightguard.auth import ApiKeyRecord, KeyLookup, KeyStore, Principal, Scope
 from sightguard.config import Settings
 from sightguard.errors import ErrorCode, RateLimitedError, SightGuardError
 from sightguard.imaging import TransformResult, TransformSpec
 from sightguard.llm.factory import build_provider
+from sightguard.llm.provider import LlmProvider
 from sightguard.logs import log_event
 from sightguard.rag.service import RagService
 from sightguard.ratelimit import RateLimiter
@@ -62,6 +65,9 @@ class ImageService:
         self.search: SearchService | None = None
         self.rag: RagService | None = None
         self.accounts: AccountService | None = None
+        self.agent: AgentRuns | None = None  # M12 web agent: see ``start_agent``
+        self._settings = settings
+        self._provider: LlmProvider | None = None
         if settings.database_url is None or settings.blob_dir is None:
             self.keys = KeyStore.from_records(pepper, settings.api_keys)
             return
@@ -83,17 +89,31 @@ class ImageService:
             db, AssetBlobs.local(settings.blob_dir), settings.max_assets_per_owner
         )
         self.search = SearchService(self.assets, settings.search, text_embedder)
+        self._provider = build_provider(settings.llm)  # one client, for Ask and the agent
         self.rag = RagService(
-            self.assets,
-            self.search,
-            build_provider(settings.llm),
-            settings.rag,
-            settings.llm.max_output_tokens,
+            self.assets, self.search, self._provider, settings.rag, settings.llm.max_output_tokens
         )
         mailer = SmtpMailer(settings.mail) if settings.mail.host else None
         self.accounts = AccountService(db, settings.web, mailer, pepper)
 
+    def start_agent(self) -> AgentRuns | None:
+        """Start the web agent (storage mode only; idempotent). Only the REST server calls this:
+        agent runs live in one process's memory, and starting marks runs a previous process left
+        open as failed, so a second process (gRPC) must not start it too."""
+        if self.agent is None and self.db is not None and self.assets is not None:
+            self.agent = AgentRuns(
+                self.db,
+                self.assets,
+                lambda caller: ServiceImageApi(self, caller),
+                provider=self._provider,
+                settings=self._settings.agent,
+                max_output_tokens=self._settings.llm.max_output_tokens,
+            )
+        return self.agent
+
     def close(self) -> None:
+        if self.agent is not None:
+            self.agent.close()
         if self.db is not None:
             self.db.close()
 

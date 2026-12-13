@@ -36,11 +36,11 @@ test("API keys are created, shown once, and revoked", async ({ page }) => {
   await expect(page.getByText("Revoked", { exact: true })).toBeVisible();
 });
 
-test("Ask says when it is not enabled on the server", async ({ page }) => {
+test("Ask says when nothing in the library answers", async ({ page }) => {
   await page.getByRole("link", { name: "Ask" }).click();
   await page.getByLabel("Your question").fill("What is the invoice total?");
   await page.getByRole("button", { name: "Ask" }).click();
-  await expect(page.getByText("Ask isn't available right now")).toBeVisible();
+  await expect(page.getByText("Nothing in your images answered this question.")).toBeVisible();
   await expectAccessible(page);
 });
 

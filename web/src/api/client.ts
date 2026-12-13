@@ -21,6 +21,10 @@ export type ApiKey = components["schemas"]["KeyOut"];
 export type NewKey = components["schemas"]["KeyIn"];
 export type CreatedKey = components["schemas"]["CreatedKeyOut"];
 export type TransformOut = components["schemas"]["TransformOut"];
+export type AgentRun = components["schemas"]["AgentRunOut"];
+export type AgentRunList = components["schemas"]["AgentRunListOut"];
+export type AgentStep = components["schemas"]["AgentStepOut"];
+export type PendingCall = components["schemas"]["PendingCallOut"];
 export type KeyScope = NewKey["scopes"][number];
 export type AssetStatus = "received" | "ready" | "quarantined" | "rejected";
 
