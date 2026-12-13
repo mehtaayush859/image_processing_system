@@ -334,6 +334,11 @@ Open http://localhost:8000, enter any address and follow the link from Mailpit. 
 (port 5173, proxying `/v1` to :8000) with `SIGHTGUARD_WEB__PUBLIC_URL=http://localhost:5173`. After changing a REST
 route, run `make openapi` to regenerate `web/openapi.json` and the client types (CI fails if they are stale).
 
+To try the edge cases (injection, size limits, pixel bombs, wrong formats, duplicates, parallel uploads), create a
+key with `assets:read` and `assets:write` on the API keys page, then run
+`SIGHTGUARD_API_KEY=... uv run python scripts/make_edge_cases.py examples/edge-cases --upload http://localhost:8000`.
+It writes the files (you can also drag them into the library) and prints expected against actual for each.
+
 ### Docker
 
 ```bash
