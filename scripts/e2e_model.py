@@ -8,15 +8,20 @@ Deterministic, so the agent's steps are known in advance:
 3. After the thumbnail (made or declined): answer.
 
 Requests without tools (Ask) get 503: Ask's answers are tested offline with a scripted provider.
+
+Run on its own to try the Agent page locally without Ollama:
+``python scripts/e2e_model.py --port 11435``, then start the API with
+``SIGHTGUARD_LLM__PROVIDER=ollama SIGHTGUARD_LLM__BASE_URL=http://127.0.0.1:11435``.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -95,3 +100,19 @@ def running_model() -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Serve the scripted model on a fixed loopback port until Ctrl+C."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=11435)
+    port = parser.parse_args(argv).port
+    with ThreadingHTTPServer(("127.0.0.1", port), _Handler) as server:
+        print(f"scripted model on http://127.0.0.1:{port} (Ctrl+C to stop)", flush=True)
+        with suppress(KeyboardInterrupt):
+            server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
