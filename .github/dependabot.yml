@@ -1,11 +1,29 @@
+# Weekly update PRs. Patch and minor bumps arrive grouped (one PR per ecosystem), so the lockfile
+# changes once and CI runs once; majors stay separate PRs, since they need a decision and often
+# matching changes elsewhere (CI, engines, docs). How to review them: README "Dependency updates".
 version: 2
 updates:
-  - package-ecosystem: uv
+  - package-ecosystem: uv # pyproject.toml + uv.lock
     directory: "/"
     schedule: { interval: weekly }
-  - package-ecosystem: github-actions
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: npm # the web app: web/package.json + package-lock.json
+    directory: "/web"
+    schedule: { interval: weekly }
+    groups:
+      web:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions # SHA-pinned actions in .github/workflows
     directory: "/"
     schedule: { interval: weekly }
-  - package-ecosystem: docker
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: docker # FROM lines (tag + digest) in the Dockerfile
     directory: "/"
     schedule: { interval: weekly }

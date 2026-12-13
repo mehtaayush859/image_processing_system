@@ -709,8 +709,21 @@ CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a we
   with Postgres and Mailpit service containers);
 - a container build followed by a Trivy scan that fails on fixable high or critical vulnerabilities.
 
-Every third-party GitHub Action is pinned to a full commit SHA, and Dependabot keeps those pins, Python dependencies
-and base images current.
+Every third-party GitHub Action is pinned to a full commit SHA, and Dependabot keeps those pins, Python and web
+dependencies and base images current.
+
+### Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens update PRs weekly: one grouped PR per ecosystem for patch and minor bumps
+(Python, web, Actions), and a separate PR for each major bump and base-image change. Dependabot never merges. To review one:
+1. A security update names its advisory: merge it promptly once CI is green.
+2. It should change only lockfiles or `FROM` lines.
+3. CI must be fully green.
+4. Skim the release notes for breaking, removed or deprecated items.
+5. Majors (Node, Python, Postgres images) need matching changes elsewhere (CI versions, `engines`, docs). Make
+   them as one change of your own, then close the bot PR.
+
+Comment `@dependabot rebase` to re-run a stale PR, or `@dependabot ignore this major version` to skip one.
 
 ## Roadmap
 

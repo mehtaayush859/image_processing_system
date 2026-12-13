@@ -16,7 +16,8 @@ export default defineConfig({
   forbidOnly: CI,
   retries: 0, // a flaky browser test is a bug to fix, not to retry
   workers: 2, // each test signs in its own user; the one worker scans uploads in turn
-  reporter: "list",
+  // In CI, failures also become annotations on the PR's checks, readable without the job log.
+  reporter: CI ? [["list"], ["github"]] : "list",
   use: {
     baseURL: `http://127.0.0.1:${String(PORT)}`,
     trace: "retain-on-failure",
