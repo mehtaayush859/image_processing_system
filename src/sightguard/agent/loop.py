@@ -33,11 +33,14 @@ from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.llm.provider import ChatMessage, LlmProvider, Role, ToolCall
 from sightguard.logs import log_event
 from sightguard.rag.answer import keep_known_citations, sanitize
+from sightguard.telemetry.tracing import Attributes, mark_error, span
 from sightguard.tools.api import ImageApi, Png
 from sightguard.tools.registry import Tool, ToolError, ToolOutput, error_data, render
 
 MAX_TASK_CHARS: Final = 2000
 UNKNOWN_TOOL: Final = "unknown_tool"  # stands in for a name the model made up, everywhere
+# A user's "no" is a normal outcome; anything else but "ok" fails the tool's span.
+TOOL_OUTCOMES_OK: Final = frozenset({"ok", "declined"})
 NO_ANSWER_TEXT: Final = "The model gave no answer."
 
 SYSTEM_PROMPT: Final = """\
@@ -147,7 +150,19 @@ class Agent:
             deadline=started + self._settings.wall_seconds,
             messages=[ChatMessage(Role.SYSTEM, SYSTEM_PROMPT), ChatMessage(Role.USER, task)],
         )
-        result = self._loop(session)
+        with span(
+            "invoke_agent",
+            {"gen_ai.operation.name": "invoke_agent", "sightguard.agent.session": session.id},
+        ) as current:
+            result = self._loop(session)
+            current.set_attributes(
+                {
+                    "sightguard.agent.stop": result.stop.value,
+                    "sightguard.agent.steps": result.steps,
+                    "sightguard.agent.tool_calls": len(result.events),
+                    "sightguard.agent.tokens": session.tokens,
+                }
+            )
         log_event(
             "agent_run",
             session=session.id,
@@ -167,24 +182,30 @@ class Agent:
                 return self._stopped(session, StopReason.MAX_STEPS)
             if self._clock() >= session.deadline:
                 return self._stopped(session, StopReason.TIME_BUDGET)
-            completion = self._provider.complete(
-                session.messages, self._max_output_tokens, self._specs
-            )
-            session.steps += 1
-            session.tokens += (completion.prompt_tokens or 0) + (completion.output_tokens or 0)
-            if not completion.tool_calls:
-                return self._answer(session, completion.text)
-            if session.tokens > self._settings.max_tokens:
-                return self._stopped(session, StopReason.TOKEN_BUDGET)
-            session.messages.append(
-                ChatMessage(Role.ASSISTANT, completion.text, tool_calls=completion.tool_calls)
-            )
-            for call in completion.tool_calls:
-                stop = self._budget_left(session)
-                if stop is not None:
-                    return self._stopped(session, stop)
-                if not self._call(session, call):
-                    return self._stopped(session, StopReason.LOOP)
+            with span("agent.step", {"sightguard.agent.step": session.steps + 1}):
+                result = self._step(session)
+            if result is not None:
+                return result
+
+    def _step(self, session: _Session) -> AgentResult | None:
+        """One model turn and the tool calls it asked for. None: the session goes on."""
+        completion = self._provider.complete(session.messages, self._max_output_tokens, self._specs)
+        session.steps += 1
+        session.tokens += (completion.prompt_tokens or 0) + (completion.output_tokens or 0)
+        if not completion.tool_calls:
+            return self._answer(session, completion.text)
+        if session.tokens > self._settings.max_tokens:
+            return self._stopped(session, StopReason.TOKEN_BUDGET)
+        session.messages.append(
+            ChatMessage(Role.ASSISTANT, completion.text, tool_calls=completion.tool_calls)
+        )
+        for call in completion.tool_calls:
+            stop = self._budget_left(session)
+            if stop is not None:
+                return self._stopped(session, stop)
+            if not self._call(session, call):
+                return self._stopped(session, StopReason.LOOP)
+        return None
 
     def _budget_left(self, session: _Session) -> StopReason | None:
         if len(session.events) >= self._settings.max_tool_calls:
@@ -194,11 +215,32 @@ class Agent:
         return None
 
     def _call(self, session: _Session, call: ToolCall) -> bool:
-        """Run one tool call and append its result. False: a repeated call (a loop)."""
-        started = self._clock()
+        """Run one tool call and append its result. False: a repeated call (a loop).
+
+        Traced as ``execute_tool <name>`` with the outcome and a hash of the arguments: the
+        arguments themselves come from the model and may carry injected text (SR-40).
+        """
         tool = self._tools.get(call.name)
         name = tool.name if tool is not None else UNKNOWN_TOOL
         args_hash = hashlib.sha256(_canonical(call.arguments).encode()).hexdigest()
+        attributes: Attributes = {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": name,
+            "sightguard.tool.args_sha256": args_hash,
+        }
+        with span(f"execute_tool {name}", attributes) as current:
+            proceed = self._dispatch(session, tool, call, args_hash)
+            outcome = session.events[-1].outcome
+            current.set_attribute("sightguard.tool.outcome", outcome)
+            if outcome not in TOOL_OUTCOMES_OK:
+                mark_error(current, outcome)
+        return proceed
+
+    def _dispatch(
+        self, session: _Session, tool: Tool[Any] | None, call: ToolCall, args_hash: str
+    ) -> bool:
+        started = self._clock()
+        name = tool.name if tool is not None else UNKNOWN_TOOL
         key = f"{name}:{_canonical(call.arguments)}"
         if key in session.seen_calls:
             self._record(session, ToolEvent(name, "loop"), args_hash, started)

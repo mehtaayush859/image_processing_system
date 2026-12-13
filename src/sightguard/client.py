@@ -25,6 +25,7 @@ from urllib.parse import urlencode, urlsplit
 
 from sightguard.netutil import build_opener, is_loopback
 from sightguard.rag.answer import sanitize
+from sightguard.telemetry.tracing import inject_headers
 
 DEFAULT_TIMEOUT_SECONDS: Final = 60.0
 DEFAULT_URL: Final = "http://127.0.0.1:8000"  # the API on this machine (SIGHTGUARD_URL)
@@ -135,7 +136,8 @@ class ApiClient:
         request = urllib.request.Request(  # noqa: S310  (scheme checked in api_base)
             url,
             data=data,
-            headers={"Authorization": f"Bearer {self._key}", **headers},
+            # W3C trace headers only (never baggage): the server links its trace to ours.
+            headers={"Authorization": f"Bearer {self._key}", **inject_headers(), **headers},
             method=method,
         )
         try:

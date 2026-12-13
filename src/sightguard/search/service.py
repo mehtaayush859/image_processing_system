@@ -31,6 +31,7 @@ from sightguard.search.embedder import Embedding, TextEmbedder
 from sightguard.search.settings import SearchSettings
 from sightguard.storage.repositories import AssetRepository
 from sightguard.storage.search import SearchFilters, SearchHit, SearchIndexRepository, SearchQuery
+from sightguard.telemetry.tracing import span
 
 MAX_RESULTS = 50
 MAX_QUERY_CHARS = 200
@@ -125,7 +126,8 @@ class SearchService:
         transaction: inference must not hold a pooled connection."""
         if query is None or self._embedder is None:
             return None
-        return self._embedder.embed_text(query)
+        with span("search.embed"):
+            return self._embedder.embed_text(query)
 
     def rank(
         self,
@@ -151,8 +153,15 @@ class SearchService:
             rrf_k=self._settings.rrf_k,
             statement_timeout_ms=self._settings.statement_timeout_ms,
         )
+        attributes = {
+            "sightguard.search.limit": query.limit,
+            "sightguard.search.vector": vector is not None,
+        }
         try:
-            return SearchIndexRepository(conn).search(owner, query)
+            with span("search.rank", attributes) as current:
+                hits = SearchIndexRepository(conn).search(owner, query)
+                current.set_attribute("sightguard.search.results", len(hits))
+                return hits
         except psycopg.errors.QueryCanceled as exc:  # statement_timeout: a bounded failure
             log_event(
                 "search_timeout", logging.WARNING, statement_timeout_ms=query.statement_timeout_ms

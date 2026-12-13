@@ -24,6 +24,8 @@ from sightguard.ids import is_ulid
 from sightguard.llm.factory import build_provider
 from sightguard.logs import configure_logging
 from sightguard.rag.answer import sanitize
+from sightguard.telemetry.setup import start_telemetry
+from sightguard.telemetry.tracing import TelemetryConfigError
 from sightguard.tools.api import Png, RestImageApi
 from sightguard.tools.registry import TOOLS
 
@@ -81,6 +83,10 @@ def print_result(result: AgentResult) -> None:
 
 def build_agent(url: str, ca_cert: Path | None, output_dir: Path | None, key: str) -> Agent:
     settings = AgentCliSettings()
+    try:  # traces only: a one-shot CLI has nothing worth scraping
+        start_telemetry(settings.telemetry, "sightguard-agent", metrics=False)
+    except TelemetryConfigError as err:
+        raise AgentCliError(str(err)) from err
     provider = build_provider(settings.llm)
     if provider is None:
         raise AgentCliError("set SIGHTGUARD_LLM__PROVIDER (e.g. ollama) to choose a model")

@@ -8,15 +8,19 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from sightguard.agent.loop import SYSTEM_PROMPT, Agent, AgentResult, StopReason
 from sightguard.agent.settings import AgentSettings
 from sightguard.client import ApiError
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.llm.provider import ChatMessage, Completion, Role, ToolCall
+from sightguard.llm.traced import TracedProvider
 from sightguard.tools.api import Png
 from sightguard.tools.registry import TOOLS
 from tests.llm.scripted import ScriptedProvider
+from tests.spans import named
 from tests.tools.fakes import ASSET, OTHER, FakeImageApi, asset_record
 
 READ_TOOLS = [t for t in TOOLS if not t.makes_image]
@@ -296,3 +300,40 @@ def test_logs_have_no_task_arguments_or_answer(caplog: pytest.LogCaptureFixture)
     assert tool_fields["outcome"] == "ok"
     assert len(tool_fields["args_sha256"]) == 64
     assert events[1][1]["stop"] == "answered"
+
+
+def test_the_trace_shows_steps_and_tool_calls_without_their_content(
+    spans: InMemorySpanExporter,
+) -> None:
+    """One invoke_agent span; per step a model call and its tool calls (SR-40: no text)."""
+    private = "my-private-project-codename"
+    provider = TracedProvider(
+        script(
+            calls(("search_images", {"query": private}), ("no_such_tool", {})),
+            f"found {private}",
+        ),
+        "scripted",
+    )
+    agent(provider).run(f"find {private}")  # type: ignore[arg-type]
+    finished = spans.get_finished_spans()
+    run = named(finished, "invoke_agent")
+    steps = [s for s in finished if s.name == "agent.step"]
+    assert [s.parent for s in steps] == [run.context, run.context]
+    chats = [s for s in finished if s.name == "chat scripted"]
+    assert [c.parent for c in chats] == [s.context for s in steps]
+    search, unknown = (
+        named(finished, "execute_tool search_images"),
+        named(finished, "execute_tool unknown_tool"),
+    )
+    assert search.parent == steps[0].context
+    assert search.attributes is not None
+    assert search.attributes["sightguard.tool.outcome"] == "ok"
+    assert len(str(search.attributes["sightguard.tool.args_sha256"])) == 64
+    assert unknown.status.status_code is StatusCode.ERROR
+    assert run.attributes is not None
+    assert (run.attributes["sightguard.agent.stop"], run.attributes["sightguard.agent.steps"]) == (
+        "answered",
+        2,
+    )
+    assert private not in "".join(s.to_json() for s in finished)
+    assert "no_such_tool" not in "".join(s.to_json() for s in finished)  # model-chosen name

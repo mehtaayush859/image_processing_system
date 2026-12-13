@@ -14,6 +14,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 
 from sightguard.api.rest.app import create_app
@@ -38,6 +39,7 @@ from tests.embedders import ColourEmbedder
 from tests.images import text_png
 from tests.llm.scripted import ScriptedProvider, cite_first, source_ids
 from tests.preparers import clean, suspicious
+from tests.spans import named
 
 RED, BLUE = (220, 10, 10), (10, 10, 220)
 
@@ -194,6 +196,32 @@ def test_answers_cite_the_images_they_came_from(
     [prompt] = llm.prompts
     assert source_ids(prompt) == [report]
     assert "Quarterly report due Friday" in prompt[-1].content
+
+
+def test_the_trace_shows_retrieval_and_the_answer_check_without_text(
+    client: TestClient, ingest: Ingest, alice: Tenant, spans: InMemorySpanExporter
+) -> None:
+    ingest(alice, text_png(RED, "Quarterly report due Friday"))
+    spans.clear()
+    ask(client, alice, "When is the report due?")
+    finished = spans.get_finished_spans()
+    server = named(finished, "POST /v1/ask")
+    rag = named(finished, "rag.ask")
+    retrieve = named(finished, "rag.retrieve")
+    rank = named(finished, "search.rank")
+    assert (rag.parent, retrieve.parent, rank.parent) == (
+        server.context,
+        rag.context,
+        retrieve.context,
+    )
+    assert rag.attributes is not None
+    assert rag.attributes["sightguard.rag.sources"] == 1
+    assert rag.attributes["sightguard.rag.grounded"] is True
+    assert rank.attributes is not None
+    assert rank.attributes["sightguard.search.results"] == 1
+    exported = "".join(s.to_json() for s in finished)
+    assert "Quarterly" not in exported
+    assert "report due" not in exported
 
 
 def test_the_vector_ranker_joins_when_an_embedder_is_configured(

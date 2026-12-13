@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sightguard.client import DEFAULT_URL
 from sightguard.netutil import is_loopback
+from sightguard.telemetry.settings import TelemetrySettings
 
 
 class McpSettings(BaseModel):
@@ -42,3 +43,4 @@ class McpServerSettings(BaseSettings):
     api_key: SecretStr | None = Field(default=None, min_length=1)
     ca_cert: Path | None = None
     mcp: McpSettings = Field(default_factory=McpSettings)
+    telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)

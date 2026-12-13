@@ -13,6 +13,7 @@ from sightguard.llm.factory import build_provider
 from sightguard.llm.ollama import MAX_RESPONSE_BYTES, OllamaProvider
 from sightguard.llm.provider import ChatMessage, Role, ToolCall, ToolSpec
 from sightguard.llm.settings import LlmSettings
+from sightguard.llm.traced import TracedProvider
 from tests.llm.fake_server import FakeServer, Received, Reply, fake_server, json_reply, ollama_reply
 
 MESSAGES = [ChatMessage(Role.SYSTEM, "be brief"), ChatMessage(Role.USER, "hi")]
@@ -154,7 +155,7 @@ def test_allowed_base_urls(url: str) -> None:
 def test_the_factory_builds_only_what_is_configured() -> None:
     assert build_provider(LlmSettings()) is None
     built = build_provider(LlmSettings(provider="ollama", model="qwen3:0.6b"))
-    assert isinstance(built, OllamaProvider)
+    assert isinstance(built, TracedProvider)  # every model call is traced and counted (M9)
     assert built.model == "qwen3:0.6b"
 
 
