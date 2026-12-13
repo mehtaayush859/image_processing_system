@@ -7,7 +7,8 @@ Deterministic, so the agent's steps are known in advance:
    (the server then waits for the person to approve); otherwise answer, citing what was found.
 3. After the thumbnail (made or declined): answer.
 
-Requests without tools (Ask) get 503: Ask's answers are tested offline with a scripted provider.
+Ask (a request without tools) gets one sentence citing the first image in the prompt,
+or "I don't know" when the prompt holds none.
 
 Run on its own to try the Agent page locally without Ollama:
 ``python scripts/e2e_model.py --port 11435``, then start the API with
@@ -60,6 +61,12 @@ def next_message(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return _say(f"Done. The image is [{found[0]}].")
 
 
+def ask_message(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The scripted Ask answer: cite the first image given as context, if any."""
+    found = ULID.findall(" ".join(str(m.get("content", "")) for m in messages))
+    return _say(f"Your best match is [{found[0]}]." if found else "I don't know.")
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
@@ -67,12 +74,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(404 if self.path != "/api/chat" else 400)
             return
         request = json.loads(self.rfile.read(length))
-        if not request.get("tools"):
-            self.send_error(503)  # Ask: not scripted here
-            return
+        messages = request["messages"]
         reply = {
             "model": request.get("model", "e2e"),
-            "message": next_message(request["messages"]),
+            "message": next_message(messages) if request.get("tools") else ask_message(messages),
             "done": True,
             "done_reason": "stop",
             "prompt_eval_count": 100,
