@@ -1,0 +1,50 @@
+import { clsx } from "clsx";
+import type { ButtonHTMLAttributes } from "react";
+
+import { Spinner } from "./Spinner";
+
+type Variant = "primary" | "secondary" | "ghost" | "danger";
+
+const VARIANTS: Record<Variant, string> = {
+  primary: "bg-accent text-white hover:bg-accent-strong",
+  secondary: "border border-line bg-surface text-ink hover:border-line-strong",
+  ghost: "text-muted hover:bg-line/50 hover:text-ink",
+  danger: "bg-danger text-white hover:bg-danger/90",
+};
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: Variant;
+  size?: "sm" | "md";
+  busy?: boolean;
+}
+
+/** A pill button. `busy` disables it and shows a spinner, so a slow request is never sent twice. */
+export function Button({
+  variant = "primary",
+  size = "md",
+  busy = false,
+  disabled,
+  className,
+  children,
+  type = "button",
+  ...rest
+}: ButtonProps) {
+  return (
+    <button
+      type={type}
+      disabled={disabled === true || busy}
+      aria-busy={busy || undefined}
+      className={clsx(
+        "inline-flex items-center justify-center gap-2 rounded-full font-semibold transition-colors",
+        "disabled:cursor-not-allowed disabled:opacity-60",
+        size === "sm" ? "h-8 px-3 text-xs" : "h-10 px-5 text-sm",
+        VARIANTS[variant],
+        className,
+      )}
+      {...rest}
+    >
+      {busy && <Spinner size="sm" />}
+      {children}
+    </button>
+  );
+}

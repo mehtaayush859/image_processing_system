@@ -1,0 +1,207 @@
+/** Server state as React Query hooks: one place for keys, polling and cache updates. */
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import {
+  api,
+  rawFetch,
+  setCsrfToken,
+  unwrap,
+  type Asset,
+  type AssetPage,
+  type Me,
+  type NewKey,
+  type SearchBody,
+} from "./client";
+import { ApiError } from "./errors";
+
+export const keys = {
+  me: ["me"] as const,
+  assets: ["assets"] as const,
+  asset: (id: string) => ["assets", id] as const,
+  scan: (id: string) => ["assets", id, "scan"] as const,
+  apiKeys: ["api-keys"] as const,
+};
+
+export const PAGE_SIZE = 24;
+export const POLL_MS = 2000;
+
+export const isPending = (asset: Asset): boolean => asset.status === "received";
+
+/** Remember who is signed in (and their CSRF token) after /me or /auth/verify. */
+export function rememberSession(client: QueryClient, me: Me | null): void {
+  setCsrfToken(me?.csrf_token ?? null);
+  client.setQueryData(keys.me, me);
+}
+
+// --- session ------------------------------------------------------------------------------------
+
+/** The signed-in user, or null when signed out (a 401 is an answer here, not an error). */
+export function useMe() {
+  return useQuery({
+    queryKey: keys.me,
+    queryFn: async (): Promise<Me | null> => {
+      try {
+        const me = await unwrap(api.GET("/v1/me"));
+        setCsrfToken(me.csrf_token);
+        return me;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setCsrfToken(null);
+          return null;
+        }
+        throw error;
+      }
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useRequestLink() {
+  return useMutation({
+    mutationFn: (email: string) => unwrap(api.POST("/v1/auth/magic-link", { body: { email } })),
+  });
+}
+
+export function useVerify() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (token: string) => unwrap(api.POST("/v1/auth/verify", { body: { token } })),
+    onSuccess: (me) => {
+      client.clear();
+      rememberSession(client, me);
+    },
+  });
+}
+
+export function useSignOut(everywhere = false) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => unwrap(api.POST(everywhere ? "/v1/auth/logout-all" : "/v1/auth/logout")),
+    onSettled: () => {
+      client.clear();
+      rememberSession(client, null);
+    },
+  });
+}
+
+// --- assets -------------------------------------------------------------------------------------
+
+export function useAssets() {
+  return useInfiniteQuery({
+    queryKey: keys.assets,
+    queryFn: ({ pageParam }): Promise<AssetPage> =>
+      unwrap(
+        api.GET("/v1/assets", {
+          params: { query: { limit: PAGE_SIZE, ...(pageParam ? { cursor: pageParam } : {}) } },
+        }),
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next_cursor,
+    // Poll while anything is still being scanned; stop once every image has settled.
+    refetchInterval: (query) =>
+      query.state.data?.pages.some((p) => p.items.some(isPending)) ? POLL_MS : false,
+  });
+}
+
+export function useAsset(id: string) {
+  return useQuery({
+    queryKey: keys.asset(id),
+    queryFn: () => unwrap(api.GET("/v1/assets/{asset_id}", { params: { path: { asset_id: id } } })),
+    refetchInterval: (query) => (query.state.data && isPending(query.state.data) ? POLL_MS : false),
+  });
+}
+
+export function useScanReport(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.scan(id),
+    queryFn: () =>
+      unwrap(api.GET("/v1/assets/{asset_id}/scan", { params: { path: { asset_id: id } } })),
+    enabled,
+  });
+}
+
+export function useUpload() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (file: File): Promise<Asset> => {
+      const form = new FormData();
+      form.append("image", file, file.name);
+      const response = await rawFetch("/v1/assets", { method: "POST", body: form });
+      return (await response.json()) as Asset;
+    },
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.assets }),
+  });
+}
+
+export function useDeleteAsset() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      unwrap(api.DELETE("/v1/assets/{asset_id}", { params: { path: { asset_id: id } } })),
+    onSuccess: (_, id) => {
+      client.removeQueries({ queryKey: keys.asset(id) });
+      return client.invalidateQueries({ queryKey: keys.assets });
+    },
+  });
+}
+
+/**
+ * A ready image's bytes (the API needs the session cookie, so a plain <img src> cannot fetch them).
+ * Render them with <BlobImage>, which owns the short-lived blob: URL.
+ */
+export function useAssetImage(asset: Asset | undefined) {
+  const id = asset?.status === "ready" ? asset.id : null;
+  return useQuery({
+    queryKey: ["assets", id, "content"],
+    queryFn: async () => (await rawFetch(`/v1/assets/${id ?? ""}/content`)).blob(),
+    enabled: id !== null,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
+  });
+}
+
+// --- search and ask -----------------------------------------------------------------------------
+
+export function useSearch() {
+  return useMutation({
+    mutationFn: (body: SearchBody) => unwrap(api.POST("/v1/search", { body })),
+  });
+}
+
+export function useAsk() {
+  return useMutation({
+    mutationFn: (question: string) => unwrap(api.POST("/v1/ask", { body: { question } })),
+  });
+}
+
+// --- API keys -----------------------------------------------------------------------------------
+
+export function useApiKeys() {
+  return useQuery({
+    queryKey: keys.apiKeys,
+    queryFn: async () => (await unwrap(api.GET("/v1/keys"))).items,
+  });
+}
+
+export function useCreateKey() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: NewKey) => unwrap(api.POST("/v1/keys", { body })),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.apiKeys }),
+  });
+}
+
+export function useRevokeKey() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      unwrap(api.DELETE("/v1/keys/{key_id}", { params: { path: { key_id: id } } })),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.apiKeys }),
+  });
+}
