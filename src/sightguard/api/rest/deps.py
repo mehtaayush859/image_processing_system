@@ -37,7 +37,8 @@ def image_service(request: Request) -> ImageService:
 
 
 def client_ip(request: Request) -> str | None:
-    # proxy_headers=False: this is the TCP peer, not a spoofable X-Forwarded-For value.
+    # The TCP peer, or with trusted_proxies set, the address a listed proxy forwarded: never a
+    # client's own X-Forwarded-For value.
     return request.client.host if request.client else None
 
 

@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from sightguard import __version__
 from sightguard.api.errors import HTTP_STATUS
@@ -324,6 +325,12 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     app.add_middleware(
         TelemetryMiddleware, trust_incoming_context=settings.telemetry.trust_incoming_context
     )
+    if settings.trusted_proxies:
+        # Outermost: every layer (rate limits, audit, telemetry) sees the real client. Only a
+        # listed proxy's X-Forwarded-For is read; from anyone else the TCP peer stays the client.
+        app.add_middleware(
+            ProxyHeadersMiddleware, trusted_hosts=[p.strip() for p in settings.trusted_proxies]
+        )
 
     @app.exception_handler(SightGuardError)
     async def _domain_error(_: Request, exc: SightGuardError) -> JSONResponse:
@@ -392,7 +399,7 @@ def main() -> None:
         ssl_certfile=tls[0] if tls else None,
         ssl_keyfile=tls[1] if tls else None,
         server_header=False,
-        proxy_headers=False,
+        proxy_headers=False,  # trusted_proxies adds a stricter equivalent in create_app
         access_log=False,  # TelemetryMiddleware logs each request as JSON, with its request ID
         limit_concurrency=settings.limits.max_concurrency * 8,
     )

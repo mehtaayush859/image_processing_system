@@ -461,8 +461,8 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 
 ## Production checklist
 
-SightGuard is not yet production-ready (Kubernetes and a shared rate-limit store arrive in M10).
-Before deploying, work through this list.
+SightGuard runs as one API process and one worker (a shared rate-limit store and Kubernetes are on
+the backlog). Before deploying, work through this list.
 
 **Secrets and keys**
 - Load `SIGHTGUARD_API_KEY_PEPPER` and the three database passwords from a secret manager, never from a file baked into
@@ -477,6 +477,9 @@ Before deploying, work through this list.
 **Network and TLS**
 - Serve REST and gRPC over TLS (`SIGHTGUARD_TLS_*`), or behind a TLS-terminating proxy with
   `SIGHTGUARD_ALLOW_INSECURE_BIND=true` and no other route to the container.
+- Behind a proxy, set `SIGHTGUARD_TRUSTED_PROXIES` to the proxy's address (IP or CIDR) and nothing wider. Without it
+  every user shares the proxy's IP: one client can exhaust the per-IP rate limit for all, and audit IPs are useless.
+  The proxy must replace (not pass through) the client's `X-Forwarded-For`; Caddy does by default.
 - Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
   API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
 - Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.

@@ -64,6 +64,31 @@ def test_public_rest_bind_needs_tls(env: pytest.MonkeyPatch) -> None:
     assert Settings().allow_insecure_bind  # type: ignore[call-arg]
 
 
+def test_trusted_proxies_load_from_env(env: pytest.MonkeyPatch) -> None:
+    env.setenv("SIGHTGUARD_TRUSTED_PROXIES", '["172.18.0.0/16", "10.0.0.2", "fd00::/8"]')
+    assert Settings().trusted_proxies == ["172.18.0.0/16", "10.0.0.2", "fd00::/8"]  # type: ignore[call-arg]
+    env.delenv("SIGHTGUARD_TRUSTED_PROXIES")
+    assert Settings().trusted_proxies == []  # type: ignore[call-arg]  # default: TCP peer only
+
+
+@pytest.mark.parametrize(
+    ("entry", "error"),
+    [
+        ("proxy.internal", "not an IP or CIDR"),
+        ("10.0.0.0/33", "not an IP or CIDR"),
+        ("0.0.0.0/0", "every address"),
+        ("::/0", "every address"),
+        ("*", "not an IP or CIDR"),
+    ],
+)
+def test_trusted_proxies_refuse_names_and_catch_alls(
+    env: pytest.MonkeyPatch, entry: str, error: str
+) -> None:
+    env.setenv("SIGHTGUARD_TRUSTED_PROXIES", f'["{entry}"]')
+    with pytest.raises(ValueError, match=error):
+        Settings()  # type: ignore[call-arg]
+
+
 def test_tls_files_come_in_pairs(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
     cert = tmp_path / "cert.pem"
     cert.write_text("x")

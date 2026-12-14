@@ -6,7 +6,7 @@ Each key (a client IP or an API-key id) owns a bucket of ``burst`` tokens that r
 ``max_entries`` so a flood of distinct IPs cannot grow memory without bound.
 
 Limitation: state is per process. Several replicas each allow the full rate; a shared store
-(Postgres or Redis) is the fix once the service scales out (M10).
+(Postgres or Redis) is the fix once the service scales out (backlog).
 """
 
 from __future__ import annotations
