@@ -96,6 +96,10 @@ class Limits:
     max_side: int = 8192
     max_ops: int = 10
     max_rotate_degrees: int = 360
+    # Encoded output (image + thumbnail). Resizing up turns a small upload into a large PNG,
+    # and the REST response is base64 JSON on top of that (R7: 6.8 MB in -> 82 MB out). A
+    # max_pixels photo is about 45 MB as PNG; noise at that size reaches about 100 MB.
+    max_output_bytes: int = 48 * 1024 * 1024
     # Sandbox (per child process)
     wall_seconds: float = 30.0
     cpu_seconds: int = 20

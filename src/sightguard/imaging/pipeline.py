@@ -260,9 +260,20 @@ def transform(data: bytes, spec: TransformSpec, limits: Limits) -> TransformResu
     if img.width > bound[0] or img.height > bound[1]:  # defence in depth: never trust simulation
         raise SightGuardError(ErrorCode.INTERNAL, "output exceeded its simulated bound")
 
+    image = _encode_png(img)
+    _check_output(len(image), limits)
     thumbnail = None
     if spec.thumbnail is not None:
         thumb = img.copy()
         thumb.thumbnail((spec.thumbnail.max_width, spec.thumbnail.max_height))
         thumbnail = _encode_png(thumb)
-    return TransformResult(_encode_png(img), thumbnail, img.width, img.height)
+        _check_output(len(image) + len(thumbnail), limits)
+    return TransformResult(image, thumbnail, img.width, img.height)
+
+
+def _check_output(size: int, limits: Limits) -> None:
+    if size > limits.max_output_bytes:
+        raise SightGuardError(
+            ErrorCode.LIMIT_EXCEEDED,
+            f"output exceeds {limits.max_output_bytes} bytes: use a smaller size or a thumbnail",
+        )

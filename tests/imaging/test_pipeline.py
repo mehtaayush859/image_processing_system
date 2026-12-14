@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from os import urandom as random_bytes
 
 import pytest
 from hypothesis import given, settings
@@ -246,3 +247,25 @@ def test_simulation_bounds_real_output(size: tuple[int, int], ops: list[Op]) -> 
 def test_output_is_png_even_for_jpeg_input() -> None:
     out = transform(encode(Image.new("RGB", (4, 4)), "JPEG"), TransformSpec(), LIMITS).image
     assert Image.open(io.BytesIO(out)).format == "PNG"
+
+
+def _noise_png(side: int) -> bytes:
+    """Random pixels: PNG cannot compress them, so the output is about side * side * 3 bytes."""
+    return encode(Image.frombytes("RGB", (side, side), random_bytes(side * side * 3)))
+
+
+def test_a_large_output_is_refused() -> None:
+    """R7: a small upload resized up must not become a huge response (82 MB of JSON before)."""
+    limits = Limits(max_output_bytes=100_000)
+    with pytest.raises(SightGuardError) as exc:
+        transform(_noise_png(100), TransformSpec(ops=(Resize(400, 400),)), limits)
+    assert exc.value.code is ErrorCode.LIMIT_EXCEEDED
+    assert "output" in exc.value.message
+
+
+def test_the_thumbnail_counts_towards_the_output_cap() -> None:
+    data = _noise_png(150)  # about 67 KB of output, plus a thumbnail of the same size
+    spec = TransformSpec(ops=(), thumbnail=Thumbnail(150, 150))
+    assert transform(data, TransformSpec(ops=()), Limits(max_output_bytes=100_000)).width == 150
+    with pytest.raises(SightGuardError):
+        transform(data, spec, Limits(max_output_bytes=100_000))
