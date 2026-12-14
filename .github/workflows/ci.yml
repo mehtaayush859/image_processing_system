@@ -118,6 +118,20 @@ jobs:
       - run: make web-e2e-install E2E_INSTALL_ARGS=--with-deps
       # Real API + worker on a scratch database (scripts/e2e_stack.py); axe on every page.
       - run: make web-e2e
+        env:
+          SIGHTGUARD_E2E_LOG: ${{ runner.temp }}/e2e-stack.log
+      # Job logs need a GitHub sign-in, annotations do not: on failure, put the runner's CPU and
+      # the worker's last log lines (JSON events, never image text) in one annotation.
+      - name: Show the worker log on failure
+        if: failure()
+        env:
+          STACK_LOG: ${{ runner.temp }}/e2e-stack.log
+        run: |
+          cpu=$(lscpu | sed -n 's/^Model name: *//p' | head -1)
+          tail_log=$(grep '^\[sightguard-worker\]' "$STACK_LOG" 2>/dev/null | tail -n 25 || true)
+          text=$(printf 'runner CPU: %s (%s cores)\n%s' "$cpu" "$(nproc)" "${tail_log:-no worker output}")
+          text=${text//'%'/'%25'}; text=${text//$'\r'/'%0D'}; text=${text//$'\n'/'%0A'}
+          echo "::warning title=e2e worker log::$text"
 
   eval:
     name: evaluation gate
