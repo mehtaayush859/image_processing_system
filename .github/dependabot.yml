@@ -17,6 +17,11 @@ updates:
       web:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # TypeScript 7 (the native compiler) is refused by openapi-typescript 7 (peer ^5) and
+      # typescript-eslint 8: revisit when both support it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions # SHA-pinned actions in .github/workflows
     directory: "/"
     schedule: { interval: weekly }
