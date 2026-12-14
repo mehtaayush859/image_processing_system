@@ -181,7 +181,8 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
   in hue, not brightness, is still missed. On the eval set it catches 24 of 24 attack images with no false
   positives on 21 benign ones; quarantined assets have no release flow yet.
 - Output checks cannot tell an injected phrase from a quote: an obedient model that repeats an attacker's text with
-  a valid citation, or writes a bare domain without a scheme, gets past them (M8 RAG and agent suites).
+  a valid citation gets past them (M8 RAG and agent suites). Links, raw HTML and bare domains with a path or a
+  subdomain are removed; a bare two-part name (`evil.example`) stays, as it looks like a file name.
 - macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
   CPU limits. Linux, containers and Kubernetes enforce all limits.
 

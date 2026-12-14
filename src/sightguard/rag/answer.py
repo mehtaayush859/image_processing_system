@@ -6,6 +6,8 @@ anyone sees an answer:
 
 1. control characters (incl. ANSI escapes) are removed,
 2. markdown images keep only their alt text, links their [text], and other URLs are replaced,
+   and so are raw HTML and bare domains a client's markdown renderer might autolink (R5:
+   the web app renders text only, but third-party API clients may not),
 3. citations are kept only if they name an asset that was actually given to the model,
 4. an answer with no valid citation is not shown at all (fail closed).
 """
@@ -30,6 +32,14 @@ _URL = re.compile(
     r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\bdata:[a-z]+/|\bjavascript:|\bmailto:)\S*", re.IGNORECASE
 )
 _CITATION = re.compile(rf"\[({ULID_PATTERN})\]")
+_HTML = re.compile(r"<!--.*?(?:-->|$)|</?[a-z][^<>]*>", re.IGNORECASE | re.DOTALL)
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# A host with a path (data in the URL) or with a subdomain (data in the name). Two-label names
+# without a path stay: they are mostly file names ("invoice.pdf").
+_BARE_HOST = re.compile(
+    rf"\b(?:{_LABEL}\.)+[a-z]{{2,63}}(?::\d+)?[/?#]\S*|\b(?:{_LABEL}\.){{2,}}[a-z]{{2,63}}\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,14 +55,27 @@ def not_found(invalid_citations: int = 0) -> CheckedAnswer:
     return CheckedAnswer(NOT_FOUND_ANSWER, (), invalid_citations, grounded=False)
 
 
+def _strip_controls(text: str) -> str:
+    text = _ANSI.sub("", text)
+    return _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def sanitize(text: str) -> str:
     """Plain, single-purpose text: no escape codes, no clickable or loadable URLs."""
-    text = _ANSI.sub("", text)
-    text = _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = _strip_controls(text)
     text = _MD_IMAGE.sub(lambda m: m.group(1), text)
     text = _MD_LINK.sub(lambda m: f"[{m.group(1)}]", text)  # keeps a cited ID a citation
     text = _URL.sub(LINK_REMOVED, text)
     return text.strip()[:MAX_ANSWER_CHARS]
+
+
+def sanitize_answer(text: str) -> str:
+    """:func:`sanitize`, then remove raw HTML and replace bare domains: for a model's answer,
+    which a client may render as markdown or HTML. Not for exact text such as tool arguments."""
+    # Tags go before URLs: a URL match would swallow the rest of its tag ('...">').
+    # Controls go first, so that "<im\x00g" cannot hide a tag.
+    text = sanitize(_HTML.sub("", _strip_controls(text)))
+    return _BARE_HOST.sub(LINK_REMOVED, text).strip()
 
 
 def keep_known_citations(text: str, known: frozenset[str]) -> tuple[str, tuple[str, ...], int]:
@@ -75,7 +98,7 @@ def check(raw: str, source_ids: frozenset[str]) -> CheckedAnswer:
     """Sanitise, keep only citations of real sources, and fail closed without one."""
     # Sanitise first, then validate: removing control characters can join junk into a
     # citation-shaped string, and only what is left after sanitising reaches the reader.
-    text, citations, invalid = keep_known_citations(sanitize(raw), source_ids)
+    text, citations, invalid = keep_known_citations(sanitize_answer(raw), source_ids)
     if not citations or text == NO_ANSWER:
         return not_found(invalid)
     return CheckedAnswer(text, citations, invalid, grounded=True)
