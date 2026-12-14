@@ -64,12 +64,19 @@ class IngestSettings(BaseModel):
 # RLIMIT_AS caps address space, so the worker needs a larger cap than the transform API.
 WORKER_MEMORY_BYTES = 4 * 1024**3
 
+# RLIMIT_CPU counts CPU time across all of a child's threads, and the worker's ONNX Runtime
+# sessions run several. A scan of an ordinary image cost ~20-26 CPU-s on a 4-core GitHub runner
+# (AMD EPYC 7763, 2026-12-14), so a 20 s budget killed it before the 30 s wall clock (F5). The
+# worker's budget is the wall budget times its threads: the wall clock stays the real bound.
+WORKER_CPU_SECONDS = 60
+
 
 @dataclass(frozen=True, slots=True)
 class WorkerLimits(Limits):
-    """``Limits`` with the worker's memory default, kept when only other fields are overridden."""
+    """``Limits`` with the worker's memory and CPU defaults, kept when other fields change."""
 
     memory_bytes: int = WORKER_MEMORY_BYTES
+    cpu_seconds: int = WORKER_CPU_SECONDS
 
 
 class WorkerSettings(BaseSettings):
@@ -91,6 +98,17 @@ class WorkerSettings(BaseSettings):
         """A lease shorter than one sandbox run would hand live jobs to a second worker."""
         if self.ingest.lease_seconds <= self.limits.wall_seconds + self.limits.queue_seconds:
             raise ValueError("ingest.lease_seconds must exceed limits.wall_seconds + queue_seconds")
+        return self
+
+    @model_validator(mode="after")
+    def _cpu_budget_covers_the_threads(self) -> Self:
+        """A smaller CPU budget kills multi-threaded scans before the wall clock (F5)."""
+        threads = max(self.scan.ocr_threads, self.search.threads)
+        if self.limits.cpu_seconds < self.limits.wall_seconds * threads:
+            raise ValueError(
+                "limits.cpu_seconds must be at least limits.wall_seconds times the worker's "
+                f"threads (max of scan.ocr_threads, search.threads = {threads})"
+            )
         return self
 
 

@@ -425,7 +425,7 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_LIMITS__MAX_SIDE` | `8192` | Maximum width or height |
 | `SIGHTGUARD_LIMITS__MAX_OPS` | `10` | Maximum operations per request |
 | `SIGHTGUARD_LIMITS__WALL_SECONDS` | `30` | Wall-clock budget per request |
-| `SIGHTGUARD_LIMITS__CPU_SECONDS` | `20` | CPU budget per request |
+| `SIGHTGUARD_LIMITS__CPU_SECONDS` | `20` (worker: `60`) | CPU budget per request, summed over threads; the worker refuses to start unless it is at least the wall budget times its threads (`SCAN__OCR_THREADS`, `SEARCH__THREADS`) |
 | `SIGHTGUARD_LIMITS__MEMORY_BYTES` | `1610612736` (worker: `4294967296`) | Address-space limit per request (Linux); the worker needs more for the OCR and classifier runtimes |
 | `SIGHTGUARD_LIMITS__MAX_CONCURRENCY` | `4` | Concurrent sandboxed requests |
 | `SIGHTGUARD_DATABASE_URL` / `SIGHTGUARD_BLOB_DIR` | unset | Storage mode; set both (app role URL, blob directory) |

@@ -112,11 +112,43 @@ def test_worker_keeps_its_memory_default_when_other_limits_are_set(
 ) -> None:
     env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://x")
     env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
-    env.setenv("SIGHTGUARD_LIMITS__WALL_SECONDS", "40")
+    env.setenv("SIGHTGUARD_LIMITS__WALL_SECONDS", "25")
     env.setenv("SIGHTGUARD_SCAN__VIEW_SIZES", "[224]")
     settings = WorkerSettings()  # type: ignore[call-arg]
-    assert (settings.limits.wall_seconds, settings.limits.memory_bytes) == (40, WORKER_MEMORY_BYTES)
+    assert (settings.limits.wall_seconds, settings.limits.memory_bytes) == (25, WORKER_MEMORY_BYTES)
     assert settings.scan.view_sizes == (224,)
+
+
+def test_worker_cpu_budget_covers_every_thread_for_the_whole_wall_budget(
+    env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # CPU time adds up across ONNX Runtime threads: a smaller budget kills ordinary scans on slow
+    # cores before the wall clock does (F5: ~20-26 CPU-s per image on a 4-core CI runner).
+    env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://x")
+    env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
+    worker = WorkerSettings()  # type: ignore[call-arg]
+    threads = max(worker.scan.ocr_threads, worker.search.threads)
+    assert worker.limits.cpu_seconds >= worker.limits.wall_seconds * threads
+    assert Settings().limits.cpu_seconds == 20  # type: ignore[call-arg]  # the API's single-threaded transforms keep theirs
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SIGHTGUARD_LIMITS__CPU_SECONDS", "20"),
+        ("SIGHTGUARD_LIMITS__WALL_SECONDS", "45"),
+        ("SIGHTGUARD_SCAN__OCR_THREADS", "4"),
+        ("SIGHTGUARD_SEARCH__THREADS", "4"),
+    ],
+)
+def test_worker_refuses_a_cpu_budget_below_wall_times_threads(
+    env: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    env.setenv("SIGHTGUARD_DATABASE_URL", "postgresql://x")
+    env.setenv("SIGHTGUARD_BLOB_DIR", str(tmp_path))
+    env.setenv(name, value)
+    with pytest.raises(ValidationError, match="cpu_seconds"):
+        WorkerSettings()  # type: ignore[call-arg]
 
 
 def test_worker_refuses_a_classifier_without_its_model_dir(
