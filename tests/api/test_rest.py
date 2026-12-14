@@ -133,3 +133,27 @@ def test_hostile_header_cannot_forge_log_lines(
         assert "\x1b" not in line
         assert "admin_login" not in line
         assert record["event"]
+
+
+def test_api_docs_are_off_by_default(rest_client: TestClient) -> None:
+    """R4: no public schema or Swagger page (CDN scripts, no CSP) unless asked for."""
+    for path in ("/docs", "/docs/oauth2-redirect", "/openapi.json", "/redoc"):
+        assert rest_client.get(path).status_code == 404, path
+
+
+def test_api_docs_can_be_turned_on(settings: Settings) -> None:
+    with TestClient(create_app(settings.model_copy(update={"api_docs": True}))) as client:
+        assert client.get("/openapi.json").json()["info"]["title"] == "SightGuard"
+        docs = client.get("/docs")
+        assert docs.status_code == 200
+        assert "content-security-policy" not in docs.headers  # Swagger loads CDN assets
+
+
+def test_without_docs_every_path_gets_the_strict_csp(rest_client: TestClient) -> None:
+    for path in ("/docs", "/openapi.json", "/healthz"):
+        assert "default-src" in rest_client.get(path).headers["content-security-policy"], path
+
+
+def test_the_schema_is_exported_even_with_docs_off(settings: Settings) -> None:
+    """scripts/export_openapi.py (make openapi) builds the schema without serving it."""
+    assert "/v1/transform" in create_app(settings).openapi()["paths"]

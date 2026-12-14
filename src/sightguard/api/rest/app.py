@@ -303,6 +303,8 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
         title="SightGuard",
         version=__version__,
         redoc_url=None,
+        docs_url="/docs" if settings.api_docs else None,
+        openapi_url="/openapi.json" if settings.api_docs else None,
         lifespan=lifespan,
         # FastAPI's native telemetry (0.165) records raw paths and query strings, trusts any
         # incoming trace context (baggage included) and logs exception messages; its operation
@@ -320,7 +322,9 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     app.state.search = svc.search
     app.state.rag = svc.rag
     app.add_middleware(BodyLimitMiddleware, max_body=settings.limits.max_bytes + MULTIPART_OVERHEAD)
-    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.tls is not None)
+    app.add_middleware(
+        SecurityHeadersMiddleware, hsts=settings.tls is not None, docs=settings.api_docs
+    )
     # Added last, so it runs first: it also covers requests the body limit refuses.
     app.add_middleware(
         TelemetryMiddleware, trust_incoming_context=settings.telemetry.trust_incoming_context

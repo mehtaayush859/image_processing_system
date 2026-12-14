@@ -107,8 +107,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   sandboxed stage (decode, each OCR view, classifier, embed), model calls, RAG, agent steps, tool calls and MCP
   calls; Prometheus metrics count requests, refusals, sandbox runs, ingest outcomes and model tokens. Signals carry
   IDs, codes, counts and timings only, never image text, questions, answers or keys.
-- **Operational basics:** the standard gRPC health service, `GET /healthz`, OpenAPI documentation at `/docs`, and
-  structured JSON logs.
+- **Operational basics:** the standard gRPC health service, `GET /healthz`, a container `HEALTHCHECK`, OpenAPI
+  documentation at `/docs` (with `SIGHTGUARD_API_DOCS=true`), and structured JSON logs.
 
 ## Architecture
 
@@ -319,7 +319,7 @@ command-line argument.
 ### REST server
 
 ```bash
-uv run sightguard-rest            # listens on http://127.0.0.1:8000, docs at /docs
+uv run sightguard-rest            # listens on http://127.0.0.1:8000 (docs at /docs with SIGHTGUARD_API_DOCS=true)
 
 curl -H "Authorization: Bearer $SIGHTGUARD_API_KEY" \
      -F image=@examples/sample.jpg \
@@ -480,6 +480,8 @@ the backlog). Before deploying, work through this list.
 - Behind a proxy, set `SIGHTGUARD_TRUSTED_PROXIES` to the proxy's address (IP or CIDR) and nothing wider. Without it
   every user shares the proxy's IP: one client can exhaust the per-IP rate limit for all, and audit IPs are useless.
   The proxy must replace (not pass through) the client's `X-Forwarded-For`; Caddy does by default.
+- Keep `SIGHTGUARD_API_DOCS` off (the default): `/docs` and `/openapi.json` then return 404. Swagger UI loads
+  scripts from a CDN, so its pages get no CSP. The schema is in the repository (`web/openapi.json`).
 - Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
   API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
 - Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.

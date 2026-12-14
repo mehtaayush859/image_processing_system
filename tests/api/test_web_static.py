@@ -30,7 +30,7 @@ def site(tmp_path: Path) -> Path:
 @pytest.fixture
 def client(site: Path) -> TestClient:
     app = FastAPI()
-    app.add_middleware(SecurityHeadersMiddleware, hsts=True)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=True, docs=False)
 
     @app.exception_handler(SightGuardError)
     async def _error(_: object, exc: SightGuardError) -> JSONResponse:
