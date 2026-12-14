@@ -112,8 +112,19 @@ export async function upload(page: Page, name: string, png: Buffer): Promise<str
   return body.id;
 }
 
-/** Wait on the asset's page until the worker has scanned it into `status`. */
+/** Wait on the asset's page until the worker has scanned it into `status`. On a timeout the
+ * error names the asset's real status and reason (from the API), so a CI annotation tells a
+ * stalled worker ("received") from a failing scan ("rejected: processing_failed"). */
 export async function expectStatus(page: Page, id: string, status: string): Promise<void> {
   await page.goto(`/assets/${id}`);
-  await expect(page.getByText(status, { exact: true }).first()).toBeVisible({ timeout: 45_000 });
+  try {
+    await expect(page.getByText(status, { exact: true }).first()).toBeVisible({ timeout: 45_000 });
+  } catch (error) {
+    const response = await page.request.get(`/v1/assets/${id}`);
+    const body = await response.text();
+    throw new Error(
+      `asset ${id} did not become ${status} in 45 s; API ${String(response.status())}: ${body}`,
+      { cause: error },
+    );
+  }
 }

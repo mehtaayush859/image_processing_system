@@ -11,6 +11,10 @@ SIGTERM; on any exit the children are stopped, then the roles and the database a
 Child processes get none of the caller's SIGHTGUARD_* variables, so a developer's .env (an LLM,
 an embedder, real mail) cannot change what the tests see: search is keyword-only, and the only
 "model" is the scripted one in ``e2e_model.py``, which drives the agent.
+
+With SIGHTGUARD_E2E_LOG set to a file path, the children's stderr (their JSON logs) is also
+written there, each line prefixed with the process name, so CI can show the worker's own log when
+a browser test fails (``.github/workflows/ci.yml``, job ``e2e``).
 """
 
 from __future__ import annotations
@@ -23,11 +27,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
+from typing import IO
 
 from e2e_model import running_model  # scripts/ is on the path: this runs as a script
 
@@ -36,6 +42,7 @@ from sightguard.storage.scratch import scratch_database, scratch_logins
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIST = ROOT / "web" / "dist"
 ADMIN_URL_ENV = "SIGHTGUARD_TEST_ADMIN_DATABASE_URL"
+LOG_ENV = "SIGHTGUARD_E2E_LOG"
 BIN = Path(sys.executable).parent  # the venv's console scripts sit next to its python
 START_TIMEOUT = 60.0
 STOP_TIMEOUT = 15.0
@@ -86,10 +93,27 @@ def stack_settings(  # noqa: PLR0913  (all keyword-only)
     return api, worker
 
 
+def _relay(stream: IO[bytes], name: str, log: IO[str] | None) -> None:
+    """Copy a child's stderr to ours (Playwright shows it as [WebServer]) and to the log file."""
+    for raw in stream:
+        line = raw.decode(errors="replace")
+        sys.stderr.write(line)
+        if log is not None:
+            log.write(f"[{name}] {line}")
+            log.flush()
+
+
 @contextmanager
-def child(name: str, env: dict[str, str]) -> Iterator[subprocess.Popen[bytes]]:
+def child(
+    name: str, env: dict[str, str], log: IO[str] | None = None
+) -> Iterator[subprocess.Popen[bytes]]:
     """Run a console script until the block ends: SIGTERM, then SIGKILL if it hangs."""
-    process = subprocess.Popen([str(BIN / name)], env=env)  # noqa: S603 - our own entry point
+    process = subprocess.Popen(  # noqa: S603 - our own entry point
+        [str(BIN / name)], env=env, stderr=subprocess.PIPE
+    )
+    assert process.stderr is not None  # noqa: S101 - stderr=PIPE above guarantees it
+    relay = threading.Thread(target=_relay, args=(process.stderr, name, log), daemon=True)
+    relay.start()
     try:
         yield process
     finally:
@@ -100,6 +124,18 @@ def child(name: str, env: dict[str, str]) -> Iterator[subprocess.Popen[bytes]]:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        relay.join(STOP_TIMEOUT)  # the pipe closes when the child exits
+
+
+@contextmanager
+def stack_log() -> Iterator[IO[str] | None]:
+    """The file named by SIGHTGUARD_E2E_LOG, opened for appending, or None when unset."""
+    path = os.environ.get(LOG_ENV)
+    if not path:
+        yield None
+        return
+    with Path(path).open("a", encoding="utf-8") as log:
+        yield log
 
 
 def wait_until_healthy(port: int, processes: list[subprocess.Popen[bytes]]) -> None:
@@ -135,6 +171,7 @@ def run(port: int, mail_port: int) -> int:
             scratch_database(base, "sightguard_e2e") as admin,
             scratch_logins(base, admin) as logins,
             running_model() as model_url,
+            stack_log() as log,
         ):
             api_env, worker_env = stack_settings(
                 port=port,
@@ -145,8 +182,8 @@ def run(port: int, mail_port: int) -> int:
                 model_url=model_url,
             )
             with (
-                child("sightguard-rest", child_env(api_env)) as api,
-                child("sightguard-worker", child_env(worker_env)) as worker,
+                child("sightguard-rest", child_env(api_env), log) as api,
+                child("sightguard-worker", child_env(worker_env), log) as worker,
             ):
                 wait_until_healthy(port, [api, worker])
                 print(f"e2e stack ready on http://127.0.0.1:{port}", flush=True)
