@@ -46,7 +46,7 @@ export async function requestLink(page: Page, email: string): Promise<string> {
 }
 
 /** The link from the newest message to `email` in Mailpit (shared inbox, unique addresses). */
-async function signInLink(email: string): Promise<string> {
+export async function signInLink(email: string): Promise<string> {
   const query = new URLSearchParams({ query: `to:"${email}"` });
   let link: string | undefined;
   await expect
@@ -72,8 +72,16 @@ async function signInLink(email: string): Promise<string> {
 
 /** Zero WCAG 2.2 A/AA violations on the settled page (colour fades would skew contrast). */
 export async function expectAccessible(page: Page): Promise<void> {
-  // A cancelled animation (its element changed or left) rejects `finished`: also settled.
-  await page.evaluate(() => Promise.allSettled(document.getAnimations().map((a) => a.finished)));
+  // A cancelled animation (its element changed or left) rejects `finished`: also settled. Looping
+  // animations (the landing page's scan line) never finish, so they are not waited for.
+  await page.evaluate(() =>
+    Promise.allSettled(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished),
+    ),
+  );
   const results = await new AxeBuilder({ page }).withTags(WCAG).analyze();
   expect(
     results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),

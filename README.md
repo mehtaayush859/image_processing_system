@@ -341,7 +341,12 @@ SIGHTGUARD_WEB__STATIC_DIR=web/dist SIGHTGUARD_MAIL__HOST=127.0.0.1 SIGHTGUARD_M
 SIGHTGUARD_MAIL__SECURITY=none uv run sightguard-rest
 ```
 
-Open http://localhost:8000, enter any address and follow the link from Mailpit. For hot reload, run `make web-dev`
+Open http://localhost:8000: signed-out visitors see the landing page (what SightGuard does, how it works, its
+security model) with the sign-in form in the hero; signed-in users see their library at the same address. Enter any
+address and follow the link from Mailpit. The landing page's example images come from
+`uv run python scripts/make_landing_images.py web/public/examples --scan`, which also prints the real scanner
+result for each (it uses the web app's font, so run `npm ci` in `web/` first); update
+`web/src/pages/landing/examples.ts` if those results change. For hot reload, run `make web-dev`
 (port 5173, proxying `/v1` to :8000) with `SIGHTGUARD_WEB__PUBLIC_URL=http://localhost:5173`. After changing a REST
 route, run `make openapi` to regenerate `web/openapi.json` and the client types (CI fails if they are stale).
 

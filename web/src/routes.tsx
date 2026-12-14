@@ -7,6 +7,7 @@ import { Agent } from "./pages/Agent";
 import { Ask } from "./pages/Ask";
 import { AssetDetail } from "./pages/AssetDetail";
 import { Keys } from "./pages/Keys";
+import { Landing } from "./pages/landing/Landing";
 import { Library } from "./pages/Library";
 import { NotFound, RouteError } from "./pages/NotFound";
 import { Search } from "./pages/Search";
@@ -21,12 +22,17 @@ export const routes: RouteObject[] = [
       { path: "/sign-in", element: <SignIn /> },
       { path: "/auth/verify", element: <Verify /> },
       {
+        // Home: the landing page for visitors, the library for signed-in users.
+        path: "/",
+        element: <RequireAuth signedOut={<Landing />} />,
+        children: [{ element: <AppShell />, children: [{ index: true, element: <Library /> }] }],
+      },
+      {
         element: <RequireAuth />,
         children: [
           {
             element: <AppShell />,
             children: [
-              { index: true, element: <Library /> },
               { path: "/assets/:id", element: <AssetDetail /> },
               { path: "/search", element: <Search /> },
               { path: "/ask", element: <Ask /> },
