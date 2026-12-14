@@ -8,6 +8,7 @@ export type ErrorCode =
   | "not_ready"
   | "rate_limited"
   | "quota_exceeded"
+  | "conflict"
   | "payload_too_large"
   | "unsupported_format"
   | "corrupt_image"
@@ -26,6 +27,7 @@ const KNOWN = new Set<string>([
   "not_ready",
   "rate_limited",
   "quota_exceeded",
+  "conflict",
   "payload_too_large",
   "unsupported_format",
   "corrupt_image",
