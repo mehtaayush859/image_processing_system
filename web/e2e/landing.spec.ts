@@ -7,6 +7,8 @@ test("the home page explains SightGuard and is accessible", async ({ page }) => 
   await expect(
     page.getByRole("heading", { level: 1, name: "Guard what your AI models see" }),
   ).toBeVisible();
+  // The hero scan plays on load and its result fades in; axe must not run while it is mid-fade.
+  await expect(page.getByText("Hidden instructions found")).toBeVisible();
   await page
     .getByRole("navigation", { name: "Page sections" })
     .getByRole("link", {
