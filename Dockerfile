@@ -45,4 +45,8 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     SIGHTGUARD_WEB__STATIC_DIR=/app/web
 USER 10001
 EXPOSE 50052 8000
+# Probes whichever server this container runs (REST /healthz, gRPC health), on loopback.
+# The start period covers loading the search model.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+  CMD ["sightguard-healthcheck"]
 CMD ["sightguard-grpc"]

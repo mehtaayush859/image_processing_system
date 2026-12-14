@@ -41,6 +41,7 @@ sightguard-rest = "sightguard.api.rest.app:main"
 sightguard-worker = "sightguard.ingest:main"
 sightguard-mcp = "sightguard.mcp_server.server:main"
 sightguard-eval = "sightguard.evals.cli:main"
+sightguard-healthcheck = "sightguard.healthcheck:main"
 
 [dependency-groups]
 dev = [

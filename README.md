@@ -500,6 +500,16 @@ the backlog). Before deploying, work through this list.
   processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica (there is no
   shared limiter yet).
 - Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
+- Transforms return base64 JSON, about 1.4 times the PNG size. `SIGHTGUARD_LIMITS__MAX_OUTPUT_BYTES` (48 MiB) caps the
+  PNG; with `MAX_CONCURRENCY` 4, give the API about 1 GB above its idle memory, or lower the cap if clients never
+  need full-size outputs.
+
+**Images and containers**
+- Build release images with `make docker-release` (`--pull --no-cache`): a cached `apt-get upgrade` layer keeps
+  OS packages with fixed CVEs. Scan the image (Trivy, as in CI) before you push it.
+- The image's `HEALTHCHECK` (`sightguard-healthcheck`) probes whichever server the container runs, on loopback:
+  REST `/healthz` or gRPC health, using `SIGHTGUARD_TLS_CERT_FILE` when TLS is on. The worker has no port: rely on
+  restart-on-exit. Kubernetes ignores `HEALTHCHECK`: give the pod probes for the same endpoints.
 
 **Models**
 - Fetch scanner and CLIP models at build time with `scripts/fetch_models.py` (SHA-256 verified); there are no runtime
