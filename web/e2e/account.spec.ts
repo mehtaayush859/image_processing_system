@@ -53,3 +53,15 @@ test("signing out ends the session", async ({ page, email }) => {
   await page.goto("/library");
   await expect(page).toHaveURL(/\/sign-in/); // the old cookie no longer works
 });
+
+test("deleting the account erases it and signs out", async ({ page, email }) => {
+  await page.getByRole("link", { name: "Account" }).click();
+  const remove = page.getByRole("button", { name: "Delete my account" });
+  await expect(remove).toBeDisabled();
+  await page.getByLabel("Type your email to confirm").fill(email);
+  await expectAccessible(page);
+  await remove.click();
+  await expect(page).toHaveURL(/\/sign-in/);
+  await page.goto("/library");
+  await expect(page).toHaveURL(/\/sign-in/); // every session ended with the account
+});

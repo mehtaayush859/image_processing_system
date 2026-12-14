@@ -244,6 +244,20 @@ def test_a_finished_run_is_forgotten_after_the_keep_time(
     assert runs.recent(who) == []
 
 
+def test_an_erased_accounts_ended_runs_are_forgotten_at_once(
+    pg: PgUrls, service: ImageService
+) -> None:
+    """Account deletion (R3) drops answers and images now, not after ``keep_seconds``."""
+    owner, other = new_owner(pg), new_owner(pg)
+    runs = make_runs(service, script("Done.", "Done."))
+    ended = [runs.create(web(o), "say hi").id for o in (owner, other)]
+    for o, run_id in zip((owner, other), ended, strict=True):
+        assert settled(runs, web(o), run_id).answer == "Done."
+    runs.forget_owner(owner)
+    assert runs.recent(web(owner)) == []
+    assert [v.id for v in runs.recent(web(other))] == [ended[1]]  # nobody else's
+
+
 def test_no_model_means_unavailable(pg: PgUrls, service: ImageService) -> None:
     runs = make_runs(service, None)
     assert not runs.enabled

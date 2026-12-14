@@ -526,6 +526,9 @@ the backlog). Before deploying, work through this list.
 - Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Run at least one worker:
   it deletes expired `login_tokens` and `sessions` every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`; its
   role sees only their `expires_at` column).
+- Users delete their own account on the Account page (`DELETE /v1/me`): it erases their user, images, scan
+  results, keys, sessions, sign-in tokens and agent runs in one transaction. Audit rows stay (opaque IDs and IPs
+  only); state your audit retention in the privacy notice. Backups still hold erased data until they expire.
 
 **Web agent**
 - Run exactly one REST process (no `--workers`, one replica): agent runs live in its memory. Starting the REST

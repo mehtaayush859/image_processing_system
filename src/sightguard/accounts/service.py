@@ -44,6 +44,7 @@ from sightguard.storage.accounts import (
     UserRecord,
     UserRepository,
 )
+from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import AuditEvent, AuditRepository
 
@@ -236,6 +237,36 @@ class AccountService:
                 self._event(session, "auth.logout_all", transport, client_ip)
             )
         return ended
+
+    def delete_account(
+        self,
+        session: WebSession,
+        confirm_email: str,
+        blobs: AssetBlobs,
+        transport: str,
+        client_ip: str | None,
+    ) -> int:
+        """Erase the account and everything it owns; return how many images were erased.
+
+        ``confirm_email`` must be the account's own address (a deliberate act, not one click).
+        Blob files are removed inside the transaction: if one cannot be, every row is kept and
+        the user can retry (files already removed stay removed). 409 ``conflict`` while an agent run is active. The audit
+        log keeps its rows (opaque IDs only) plus one for this deletion."""
+        if confirm_email.strip().lower() != session.user.email:
+            raise SightGuardError(ErrorCode.INVALID_REQUEST, "type your account's email to confirm")
+        with self._db.transaction() as conn:
+            erased = UserRepository(conn).delete_account(session.user.id)
+            if erased is None:
+                raise SightGuardError(
+                    ErrorCode.CONFLICT, "an agent run is active: wait for it to finish first"
+                )
+            for asset_id in erased:
+                blobs.delete_all(asset_id)
+            AuditRepository(conn).insert(
+                self._event(session, "account.delete", transport, client_ip)
+            )
+        log_event("account_deleted", logging.INFO, assets=len(erased))
+        return len(erased)
 
     # --- API keys ------------------------------------------------------------------------------
 

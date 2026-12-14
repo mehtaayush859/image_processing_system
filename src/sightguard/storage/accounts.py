@@ -122,6 +122,16 @@ class UserRepository:
             raise RuntimeError("user insert not visible")
         return created, True
 
+    def delete_account(self, user_id: str) -> list[str] | None:
+        """Erase the user and everything its owner holds (migration 0010); return the erased
+        asset IDs, whose blob files the caller removes. None while an agent run is active."""
+        try:
+            with self._conn.transaction():  # savepoint: a refusal leaves the caller's work
+                rows = self._conn.execute("SELECT delete_user_account(%s)", (user_id,)).fetchall()
+        except psycopg.errors.ObjectInUse:
+            return None
+        return [str(r[0]) for r in rows]
+
 
 class SessionRepository:
     def __init__(self, conn: psycopg.Connection) -> None:
