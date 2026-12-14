@@ -129,3 +129,38 @@ def test_grpc_message_is_parsed_only_after_auth(grpc_channel: grpc.Channel, keys
     with pytest.raises(grpc.RpcError) as exc:
         call(garbage, metadata=(("authorization", f"Bearer {keys.transform}"),), timeout=10)
     assert rpc_error_code(exc.value) == "invalid_request"
+
+
+# --- behind a reverse proxy (trusted_proxies) --------------------------------------------------
+
+PROXY = ("10.0.0.2", 40000)
+
+
+def via(client: TestClient, forwarded_for: str | None) -> int:
+    headers = {"X-Forwarded-For": forwarded_for} if forwarded_for else {}
+    return client.post("/v1/transform", headers=headers).status_code
+
+
+def test_without_trusted_proxies_every_user_behind_a_proxy_shares_one_bucket(
+    settings: Settings,
+) -> None:
+    """The R1 failure mode: the proxy's address is the only client the API sees."""
+    app = create_app(with_limits(settings, TIGHT_IP))
+    with TestClient(app, client=PROXY) as proxy:
+        assert [via(proxy, ip) for ip in ("1.1.1.1", "2.2.2.2", "3.3.3.3")] == [401, 401, 429]
+
+
+def test_a_trusted_proxy_gives_each_client_its_own_bucket(settings: Settings) -> None:
+    trusted = settings.model_copy(update={"trusted_proxies": ["10.0.0.0/24"]})
+    with TestClient(create_app(with_limits(trusted, TIGHT_IP)), client=PROXY) as proxy:
+        assert [via(proxy, "1.1.1.1") for _ in range(3)] == [401, 401, 429]
+        assert via(proxy, "2.2.2.2") == 401  # another client: its own bucket
+        # The proxy appends the peer it saw: a client's own forged entry on the left is ignored.
+        assert via(proxy, "2.2.2.2, 1.1.1.1") == 429
+
+
+def test_an_untrusted_peer_cannot_choose_its_ip(settings: Settings) -> None:
+    trusted = settings.model_copy(update={"trusted_proxies": ["10.0.0.0/24"]})
+    app = create_app(with_limits(trusted, TIGHT_IP))
+    with TestClient(app, client=("203.0.113.9", 5000)) as direct:
+        assert [via(direct, f"1.1.1.{i}") for i in range(3)] == [401, 401, 429]

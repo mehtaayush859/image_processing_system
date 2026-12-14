@@ -461,8 +461,8 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 
 ## Production checklist
 
-SightGuard is not yet production-ready (Kubernetes and a shared rate-limit store arrive in M10).
-Before deploying, work through this list.
+SightGuard runs as one API process and one worker (a shared rate-limit store and Kubernetes are on
+the backlog). Before deploying, work through this list.
 
 **Secrets and keys**
 - Load `SIGHTGUARD_API_KEY_PEPPER` and the three database passwords from a secret manager, never from a file baked into
@@ -477,6 +477,9 @@ Before deploying, work through this list.
 **Network and TLS**
 - Serve REST and gRPC over TLS (`SIGHTGUARD_TLS_*`), or behind a TLS-terminating proxy with
   `SIGHTGUARD_ALLOW_INSECURE_BIND=true` and no other route to the container.
+- Behind a proxy, set `SIGHTGUARD_TRUSTED_PROXIES` to the proxy's address (IP or CIDR) and nothing wider. Without it
+  every user shares the proxy's IP: one client can exhaust the per-IP rate limit for all, and audit IPs are useless.
+  The proxy must replace (not pass through) the client's `X-Forwarded-For`; Caddy does by default.
 - Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
   API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
 - Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.
@@ -491,8 +494,8 @@ Before deploying, work through this list.
 
 **Capacity and abuse limits**
 - Rate limits and the `/v1/ask` concurrency cap are per process: total LLM load is
-  processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica until the shared
-  limiter (M10).
+  processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica (there is no
+  shared limiter yet).
 - Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
 
 **Models**
@@ -517,11 +520,15 @@ Before deploying, work through this list.
   then `__Host-sg_session`). Serve the app and `/v1` from that one origin: the CSRF check compares `Origin` with it.
 - Use a real mail provider over `starttls` or `tls`, with credentials from the secret manager and an SPF/DKIM-aligned
   sender (`SIGHTGUARD_MAIL__FROM_ADDRESS`). Mailpit is for development only.
-- Sign-up is open: keep the per-email link limit, the per-IP limit and `MAX_KEYS_PER_USER`, and watch `auth.link`
-  and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
+- Sign-up is open: keep the link limits (`LINKS_PER_EMAIL_PER_HOUR`, `LINKS_PER_IP_PER_HOUR`, and
+  `LINKS_PER_HOUR` below your mail provider's quota), the per-IP limit and `MAX_KEYS_PER_USER`, and watch
+  `auth.link` and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
 - Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Run at least one worker:
   it deletes expired `login_tokens` and `sessions` every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`; its
   role sees only their `expires_at` column).
+- Users delete their own account on the Account page (`DELETE /v1/me`): it erases their user, images, scan
+  results, keys, sessions, sign-in tokens and agent runs in one transaction. Audit rows stay (opaque IDs and IPs
+  only); state your audit retention in the privacy notice. Backups still hold erased data until they expire.
 
 **Web agent**
 - Run exactly one REST process (no `--workers`, one replica): agent runs live in its memory. Starting the REST

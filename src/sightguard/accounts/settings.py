@@ -36,6 +36,10 @@ class WebSettings(BaseModel):
     session_days: PositiveInt = Field(default=7, le=30)
     link_minutes: PositiveInt = Field(default=15, le=60)
     links_per_email_per_hour: PositiveInt = 5
+    # Each link is an email we send: cap them per client IP (mail bombing many addresses) and in
+    # total (the SMTP quota and the sender's reputation). The total refuses everyone once spent.
+    links_per_ip_per_hour: PositiveInt = 20
+    links_per_hour: PositiveInt = 500
     max_keys_per_user: PositiveInt = 10
     # False only for plain-http development (http://localhost): drops Secure and the __Host-
     # prefix. Refused unless public_url is a loopback http URL.

@@ -101,6 +101,19 @@ export function useSignOut(everywhere = false) {
   });
 }
 
+/** Erase the account and everything it owns; the server also ends every session. */
+export function useDeleteAccount() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (confirmEmail: string) =>
+      unwrap(api.DELETE("/v1/me", { body: { confirm_email: confirmEmail } })),
+    onSuccess: () => {
+      client.clear();
+      rememberSession(client, null);
+    },
+  });
+}
+
 // --- assets -------------------------------------------------------------------------------------
 
 export function useAssets() {

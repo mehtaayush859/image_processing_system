@@ -28,6 +28,12 @@ describe("toApiError", () => {
     },
   );
 
+  it("keeps a 409 conflict's own message", () => {
+    const error = toApiError(response(409), { error: { code: "conflict", message: "in use" } });
+    expect(error.code).toBe("conflict");
+    expect(describeError(error)).toBe("In use.");
+  });
+
   it("maps unknown codes to internal", () => {
     expect(toApiError(response(400), { error: { code: "nope", message: "m" } }).code).toBe(
       "internal",

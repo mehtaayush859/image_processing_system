@@ -29,7 +29,15 @@ from tests.conftest import PgUrls
 from tests.images import unique_png
 
 ORIGIN = "http://localhost:5173"
-WEB = WebSettings(public_url=ORIGIN, cookie_secure=False, max_keys_per_user=3)
+# Every TestClient request comes from one address ("testclient"): lift the per-IP and total link
+# limits here; their own tests below use tight values.
+WEB = WebSettings(
+    public_url=ORIGIN,
+    cookie_secure=False,
+    max_keys_per_user=3,
+    links_per_ip_per_hour=100_000,
+    links_per_hour=100_000,
+)
 
 
 def _settings(pg: PgUrls, blob_dir: Path, web: WebSettings = WEB) -> Settings:
@@ -164,6 +172,37 @@ def test_links_per_email_are_rate_limited(client: TestClient) -> None:
     assert limited.status_code == 429
     assert int(limited.headers["retry-after"]) > 0
     assert request_link(client, new_email()).status_code == 202  # other addresses unaffected
+
+
+@pytest.fixture
+def tight_links(pg: PgUrls, blob_dir: Path) -> Iterator[tuple[Settings, ImageService]]:
+    web = WEB.model_copy(update={"links_per_ip_per_hour": 3, "links_per_hour": 5})
+    settings = _settings(pg, blob_dir, web)
+    service = _service(settings, RecordingMailer())
+    yield settings, service
+    service.close()
+
+
+def test_links_per_ip_are_rate_limited(tight_links: tuple[Settings, ImageService]) -> None:
+    """R2: one client cannot make us email many different addresses (mail bombing)."""
+    settings, service = tight_links
+    app = create_app(settings, service)
+    with TestClient(app, client=("198.51.100.7", 1)) as spray:
+        codes = [request_link(spray, new_email()).status_code for _ in range(4)]
+    assert codes == [202, 202, 202, 429]
+    with TestClient(app, client=("198.51.100.8", 1)) as other:
+        assert request_link(other, new_email()).status_code == 202  # another client's own budget
+
+
+def test_links_in_total_are_capped(tight_links: tuple[Settings, ImageService]) -> None:
+    """Many clients together cannot exhaust the mail quota either."""
+    settings, service = tight_links
+    app = create_app(settings, service)
+    codes = []
+    for i in range(6):
+        with TestClient(app, client=(f"198.51.100.{20 + i}", 1)) as c:
+            codes.append(request_link(c, new_email()).status_code)
+    assert codes == [202] * 5 + [429]
 
 
 def test_without_a_mailer_sign_in_is_unavailable(pg: PgUrls, blob_dir: Path) -> None:
@@ -512,6 +551,7 @@ def test_account_routes_need_a_session(client: TestClient) -> None:
         ("DELETE", f"/v1/keys/{'a' * 12}"),
         ("POST", "/v1/auth/logout"),
         ("POST", "/v1/auth/logout-all"),
+        ("DELETE", "/v1/me"),
     ]:
         assert client.request(method, path).status_code == 401, path
 
@@ -579,3 +619,166 @@ def test_emails_and_tokens_never_reach_the_logs(
     for secret in (email, token, cookie, cookie.partition(".")[2], me["csrf_token"]):
         assert secret not in logs
     assert "signed_in" in logs
+
+
+# --- deleting an account (R3) -------------------------------------------------------------------
+
+ERASED_TABLES = ("users", "owners", "assets", "ingest_jobs", "api_keys", "agent_runs", "tokens")
+
+
+def _owner_of(pg: PgUrls, email: str) -> str:
+    with psycopg.connect(pg.admin) as conn:
+        row = conn.execute("SELECT owner_id FROM users WHERE email = %s", (email,)).fetchone()
+    assert row is not None
+    return str(row[0])
+
+
+def _rows_for(pg: PgUrls, owner: str, email: str) -> dict[str, int]:
+    queries = {
+        "users": ("SELECT count(*) FROM users WHERE owner_id = %s", owner),
+        "owners": ("SELECT count(*) FROM owners WHERE id = %s", owner),
+        "assets": ("SELECT count(*) FROM assets WHERE owner_id = %s", owner),
+        "ingest_jobs": (
+            "SELECT count(*) FROM ingest_jobs j JOIN assets a ON a.id = j.asset_id "
+            "WHERE a.owner_id = %s",
+            owner,
+        ),
+        "api_keys": ("SELECT count(*) FROM api_keys WHERE owner_id = %s", owner),
+        "agent_runs": ("SELECT count(*) FROM agent_runs WHERE owner_id = %s", owner),
+        "tokens": ("SELECT count(*) FROM login_tokens WHERE email = %s", email),
+    }
+    counts: dict[str, int] = {}
+    with psycopg.connect(pg.admin) as conn:
+        for name, (sql, arg) in queries.items():
+            row = conn.execute(sql, (arg,)).fetchone()
+            counts[name] = int(row[0]) if row else 0
+    return counts
+
+
+def _insert_run(pg: PgUrls, owner: str, *, active: bool) -> None:
+    sql = (
+        "INSERT INTO agent_runs (id, owner_id, status) VALUES (%s, %s, 'running')"
+        if active
+        else "INSERT INTO agent_runs (id, owner_id, status, finished_at) "
+        "VALUES (%s, %s, 'done', now())"
+    )
+    with psycopg.connect(pg.admin) as conn:
+        conn.execute(sql, (new_ulid(), owner))
+
+
+def _delete(client: TestClient, me: dict[str, str], confirm: str | None = None) -> Response:
+    body = {"confirm_email": me["email"] if confirm is None else confirm}
+    return client.request("DELETE", "/v1/me", json=body, headers=csrf(me))
+
+
+def _blob_files(blob_dir: Path, asset_id: str) -> list[Path]:
+    return [p for p in blob_dir.rglob("*") if asset_id in p.name]
+
+
+def test_deleting_an_account_erases_everything_it_owns(
+    svc: ImageService, pg: PgUrls, blob_dir: Path, mailer: RecordingMailer
+) -> None:
+    app = create_app(_settings(pg, blob_dir), svc)
+    with TestClient(app) as alice, TestClient(app) as alice_phone, TestClient(app) as bob:
+        email = new_email()
+        me = sign_in(alice, mailer, email)
+        sign_in(alice_phone, mailer, email)
+        me_b = sign_in(bob, mailer)
+        asset_id = upload(alice, csrf(me)).json()["id"]
+        bob_asset = upload(bob, csrf(me_b)).json()["id"]
+        key = alice.post(
+            "/v1/keys", json={"name": "cli", "scopes": ["assets:read"]}, headers=csrf(me)
+        ).json()["key"]
+        owner = _owner_of(pg, email)
+        _insert_run(pg, owner, active=False)
+        assert _blob_files(blob_dir, asset_id)
+
+        resp = _delete(alice, me)
+
+        assert resp.status_code == 204
+        assert WEB.cookie_name in resp.headers["set-cookie"]  # cleared in this browser
+        assert alice_phone.get("/v1/me").status_code == 401  # and every other session ended
+        bearer = {"Authorization": f"Bearer {key}"}
+        assert bob.get("/v1/assets", headers=bearer).status_code == 401  # keys are gone too
+        assert _rows_for(pg, owner, email) == dict.fromkeys(ERASED_TABLES, 0)
+        assert not _blob_files(blob_dir, asset_id)
+        assert bob.get(f"/v1/assets/{bob_asset}").status_code == 200  # others are untouched
+        with psycopg.connect(pg.admin) as conn:
+            actions = conn.execute(
+                "SELECT action FROM audit_events WHERE owner_id = %s ORDER BY id", (owner,)
+            ).fetchall()
+        assert actions[-1] == ("account.delete",)  # the audit trail survives, IDs only
+
+        # The address can sign up again, as a brand-new, empty account.
+        again = sign_in(alice, mailer, email)
+        assert alice.get("/v1/assets").json()["items"] == []
+        assert again["created_at"] > me["created_at"]
+
+
+@pytest.mark.parametrize("confirm", ["", "someone@example.com"])
+def test_deleting_needs_the_accounts_own_email(
+    client: TestClient, mailer: RecordingMailer, confirm: str
+) -> None:
+    me = sign_in(client, mailer)
+    resp = _delete(client, me, confirm)
+    assert resp.status_code == 400
+    assert resp.json()["error"]["message"] == "type your account's email to confirm"
+    assert client.get("/v1/me").status_code == 200
+
+
+def test_the_confirmation_ignores_case_and_spaces(
+    client: TestClient, mailer: RecordingMailer
+) -> None:
+    me = sign_in(client, mailer)
+    assert _delete(client, me, f"  {me['email'].upper()} ").status_code == 204
+    assert client.get("/v1/me").status_code == 401
+
+
+def test_deleting_needs_csrf(client: TestClient, mailer: RecordingMailer) -> None:
+    me = sign_in(client, mailer)
+    body = {"confirm_email": me["email"]}
+    assert client.request("DELETE", "/v1/me", json=body).status_code == 403
+    origin_only = {"Origin": ORIGIN}
+    assert client.request("DELETE", "/v1/me", json=body, headers=origin_only).status_code == 403
+    assert client.get("/v1/me").status_code == 200
+
+
+def test_deleting_waits_for_an_active_agent_run(
+    client: TestClient, mailer: RecordingMailer, pg: PgUrls
+) -> None:
+    me = sign_in(client, mailer)
+    owner = _owner_of(pg, me["email"])
+    _insert_run(pg, owner, active=True)
+    resp = _delete(client, me)
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "conflict"
+    assert client.get("/v1/me").status_code == 200
+    with psycopg.connect(pg.admin) as conn:
+        conn.execute(
+            "UPDATE agent_runs SET status = 'failed', finished_at = now() WHERE owner_id = %s",
+            (owner,),
+        )
+    assert _delete(client, me).status_code == 204
+
+
+def test_only_the_app_role_may_erase_and_only_through_the_function(pg: PgUrls) -> None:
+    """Least privilege: no direct DELETE on account tables, no EXECUTE for any other role."""
+    with psycopg.connect(pg.admin) as conn:
+        rows = conn.execute(
+            "SELECT r.rolname, "
+            "has_function_privilege(r.rolname, 'delete_user_account(text)', 'EXECUTE'), "
+            "has_table_privilege(r.rolname, 'users', 'DELETE'), "
+            "has_table_privilege(r.rolname, 'owners', 'DELETE') "
+            "FROM pg_roles r WHERE r.rolname IN ('sightguard_app', 'sightguard_worker') "
+            "ORDER BY 1"
+        ).fetchall()
+        public = conn.execute(
+            "SELECT p.proacl::text FROM pg_proc p WHERE p.proname = 'delete_user_account'"
+        ).fetchone()
+    assert rows == [
+        ("sightguard_app", True, False, False),
+        ("sightguard_worker", False, False, False),
+    ]
+    assert public is not None
+    grantees = [entry.split("=", 1)[0] for entry in public[0].strip("{}").split(",")]
+    assert "" not in grantees  # PUBLIC shows as an empty grantee name

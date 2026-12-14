@@ -44,6 +44,7 @@ from sightguard.storage.accounts import (
     UserRecord,
     UserRepository,
 )
+from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import AuditEvent, AuditRepository
 
@@ -75,6 +76,11 @@ def _sha256(secret: str) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _hourly(per_hour: int) -> RateLimiter:
+    """``per_hour`` tokens a burst, refilled evenly over the hour."""
+    return RateLimiter(per_hour / 60.0, per_hour)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,9 +124,9 @@ class AccountService:
         self._mailer = mailer
         self._pepper_text = pepper
         self._pepper = pepper.encode()
-        self._email_limiter = RateLimiter(
-            web.links_per_email_per_hour / 60.0, web.links_per_email_per_hour
-        )
+        self._email_limiter = _hourly(web.links_per_email_per_hour)
+        self._ip_link_limiter = _hourly(web.links_per_ip_per_hour)
+        self._link_limiter = _hourly(web.links_per_hour)
 
     @property
     def settings(self) -> WebSettings:
@@ -133,8 +139,10 @@ class AccountService:
         if self._mailer is None or self._web.public_url is None:
             raise SightGuardError(ErrorCode.UNAVAILABLE, "sign-in by email is not enabled")
         email = normalize_email(raw_email)
+        self._ip_link_limiter.acquire(client_ip or "unknown")
         # Keyed by a digest, so the limiter's memory never holds addresses.
         self._email_limiter.acquire(_sha256(email))
+        self._link_limiter.acquire("all")
         token = secrets.token_urlsafe(32)
         expires = _now() + timedelta(minutes=self._web.link_minutes)
         with self._db.transaction() as conn:
@@ -229,6 +237,36 @@ class AccountService:
                 self._event(session, "auth.logout_all", transport, client_ip)
             )
         return ended
+
+    def delete_account(
+        self,
+        session: WebSession,
+        confirm_email: str,
+        blobs: AssetBlobs,
+        transport: str,
+        client_ip: str | None,
+    ) -> int:
+        """Erase the account and everything it owns; return how many images were erased.
+
+        ``confirm_email`` must be the account's own address (a deliberate act, not one click).
+        Blob files are removed inside the transaction: if one cannot be, every row is kept and
+        the user can retry (files already removed stay removed). 409 ``conflict`` while an agent
+        run is active. The audit log keeps its rows (opaque IDs only) plus one for this deletion."""
+        if confirm_email.strip().lower() != session.user.email:
+            raise SightGuardError(ErrorCode.INVALID_REQUEST, "type your account's email to confirm")
+        with self._db.transaction() as conn:
+            erased = UserRepository(conn).delete_account(session.user.id)
+            if erased is None:
+                raise SightGuardError(
+                    ErrorCode.CONFLICT, "an agent run is active: wait for it to finish first"
+                )
+            for asset_id in erased:
+                blobs.delete_all(asset_id)
+            AuditRepository(conn).insert(
+                self._event(session, "account.delete", transport, client_ip)
+            )
+        log_event("account_deleted", logging.INFO, assets=len(erased))
+        return len(erased)
 
     # --- API keys ------------------------------------------------------------------------------
 

@@ -85,6 +85,8 @@ def stack_settings(  # noqa: PLR0913  (all keyword-only)
         # One browser loads many thumbnails quickly; the per-IP default would throttle the suite.
         "SIGHTGUARD_RATE_LIMITS__IP_PER_MINUTE": "6000",
         "SIGHTGUARD_RATE_LIMITS__IP_BURST": "1000",
+        # Every test signs in from 127.0.0.1: lift the per-IP sign-in email limit for the suite.
+        "SIGHTGUARD_WEB__LINKS_PER_IP_PER_HOUR": "1000",
     }
     worker = common | {
         "SIGHTGUARD_DATABASE_URL": worker_url,

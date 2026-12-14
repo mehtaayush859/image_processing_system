@@ -212,6 +212,13 @@ class VerifyIn(BaseModel):
     token: str = Field(max_length=64)
 
 
+class DeleteAccountIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    confirm_email: str = Field(
+        max_length=320, description="Your account's email, typed again to confirm the deletion"
+    )
+
+
 class MeOut(BaseModel):
     email: str
     created_at: datetime

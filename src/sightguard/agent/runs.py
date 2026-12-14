@@ -244,6 +244,14 @@ class AgentRuns:
             mine = [r for r in self._runs.values() if r.owner_id == owner]
         return [self._view(r) for r in sorted(mine, key=lambda r: r.id, reverse=True)]
 
+    def forget_owner(self, owner_id: str) -> None:
+        """Drop an erased account's ended runs (answers, images) from memory now, not after
+        ``keep_seconds``. Active runs cannot exist: deletion is refused while one is."""
+        with self._lock:
+            for run in [r for r in self._runs.values() if r.owner_id == owner_id]:
+                if run.ended is not None:
+                    del self._runs[run.id]
+
     def decide(self, caller: Caller, run_id: str, call_id: str, *, approve: bool) -> RunView:
         """Settle the pending call quoted by ``call_id``. 404 for another user's run; 409
         ``conflict`` when nothing with that ``call_id`` is pending (stale, used or expired)."""

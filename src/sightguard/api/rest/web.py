@@ -24,6 +24,7 @@ from sightguard.api.rest.deps import (
 )
 from sightguard.api.rest.schemas import (
     CreatedKeyOut,
+    DeleteAccountIn,
     KeyIn,
     KeyListOut,
     KeyOut,
@@ -163,6 +164,23 @@ def account_routes(v1: APIRouter) -> None:
     def me(request: Request, session: SignedIn) -> MeOut:
         """The signed-in user, and the CSRF token to send as `X-CSRF-Token`."""
         return _me(accounts(request), session)
+
+    @v1.delete("/me", status_code=204, response_class=Response, tags=["account"])
+    def delete_account(request: Request, session: SignedIn, body: DeleteAccountIn) -> Response:
+        """Delete your account for good: images, scan results, API keys, sessions and agent
+        runs. Send your email as `confirm_email`. 409 `conflict` while an agent run is active."""
+        svc = accounts(request)
+        images = image_service(request)
+        if images.assets is None:  # pragma: no cover  (accounts exist only in storage mode)
+            raise SightGuardError(ErrorCode.UNAVAILABLE, "storage is not enabled")
+        svc.delete_account(
+            session, body.confirm_email, images.assets.blobs, TRANSPORT, client_ip(request)
+        )
+        if images.agent is not None:
+            images.agent.forget_owner(session.user.owner_id)
+        response = Response(status_code=204)
+        _clear_cookie(response, svc)
+        return response
 
     @v1.get("/keys", response_model=KeyListOut, tags=["account"])
     def list_keys(request: Request, session: SignedIn) -> KeyListOut:

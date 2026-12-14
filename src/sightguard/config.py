@@ -12,6 +12,7 @@ its own process, so ``SIGHTGUARD_DATABASE_URL`` there is the worker role's URL.
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -126,6 +127,10 @@ class Settings(BaseSettings):
     tls_key_file: FilePath | None = None
     # Escape hatch for TLS terminated elsewhere (e.g. a service mesh). Off by default.
     allow_insecure_bind: bool = False
+    # Reverse proxies (IPs or CIDRs) allowed to name the client in X-Forwarded-For. Empty: the
+    # client is the TCP peer. Behind a proxy, list exactly the proxy's address, or every user
+    # shares its IP (one rate-limit bucket, useless audit IPs).
+    trusted_proxies: list[str] = Field(default_factory=list, max_length=16)
     limits: Limits = Field(default_factory=Limits)
     rate_limits: RateLimits = Field(default_factory=RateLimits)
     # Storage mode. The URL is for the least-privilege app role (see storage/migrations).
@@ -156,6 +161,19 @@ class Settings(BaseSettings):
             raise ValueError("api_keys must be empty when database_url is set (keys are in the DB)")
         if any(r.scopes - {Scope.TRANSFORM} or r.owner_id for r in self.api_keys):
             raise ValueError("env api_keys may only hold the 'transform' scope and no owner")
+        return self
+
+    @model_validator(mode="after")
+    def _proxies_are_networks(self) -> Self:
+        """Each entry must parse as an IP or network; trusting every address would let any
+        client forge its IP, so a catch-all network is refused."""
+        for entry in self.trusted_proxies:
+            try:
+                network = ipaddress.ip_network(entry.strip(), strict=False)
+            except ValueError:
+                raise ValueError(f"trusted_proxies: not an IP or CIDR: {entry!r}") from None
+            if network.prefixlen == 0:
+                raise ValueError("trusted_proxies must not trust every address")
         return self
 
     @model_validator(mode="after")
