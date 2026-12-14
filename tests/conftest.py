@@ -15,8 +15,9 @@ import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from sightguard.logs import LOGGER
-from sightguard.storage.scratch import scratch_database, scratch_logins
+from sightguard.storage.scratch import scratch_database
 from tests import spans as span_support
+from tests.scratch_logins import scratch_logins
 
 span_support.install()
 

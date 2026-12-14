@@ -37,9 +37,12 @@ from typing import IO
 
 from e2e_model import running_model  # scripts/ is on the path: this runs as a script
 
-from sightguard.storage.scratch import scratch_database, scratch_logins
+from sightguard.storage.scratch import scratch_database
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # test tooling (tests/scratch_logins.py) is not in the package
+from tests.scratch_logins import scratch_logins  # noqa: E402
+
 WEB_DIST = ROOT / "web" / "dist"
 ADMIN_URL_ENV = "SIGHTGUARD_TEST_ADMIN_DATABASE_URL"
 LOG_ENV = "SIGHTGUARD_E2E_LOG"
