@@ -250,8 +250,8 @@ class AccountService:
 
         ``confirm_email`` must be the account's own address (a deliberate act, not one click).
         Blob files are removed inside the transaction: if one cannot be, every row is kept and
-        the user can retry (files already removed stay removed). 409 ``conflict`` while an agent run is active. The audit
-        log keeps its rows (opaque IDs only) plus one for this deletion."""
+        the user can retry (files already removed stay removed). 409 ``conflict`` while an agent
+        run is active. The audit log keeps its rows (opaque IDs only) plus one for this deletion."""
         if confirm_email.strip().lower() != session.user.email:
             raise SightGuardError(ErrorCode.INVALID_REQUEST, "type your account's email to confirm")
         with self._db.transaction() as conn:
