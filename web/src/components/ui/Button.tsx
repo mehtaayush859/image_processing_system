@@ -12,9 +12,20 @@ const VARIANTS: Record<Variant, string> = {
   danger: "bg-danger text-white hover:bg-danger/90",
 };
 
+type Size = "sm" | "md";
+
+/** The pill classes of a button, for links that should look like one (e.g. a call to action). */
+export function buttonStyles(variant: Variant = "primary", size: Size = "md"): string {
+  return clsx(
+    "inline-flex items-center justify-center gap-2 rounded-full font-semibold transition-colors",
+    size === "sm" ? "h-8 px-3 text-xs" : "h-10 px-5 text-sm",
+    VARIANTS[variant],
+  );
+}
+
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
-  size?: "sm" | "md";
+  size?: Size;
   busy?: boolean;
 }
 
@@ -35,10 +46,8 @@ export function Button({
       disabled={disabled === true || busy}
       aria-busy={busy || undefined}
       className={clsx(
-        "inline-flex items-center justify-center gap-2 rounded-full font-semibold transition-colors",
+        buttonStyles(variant, size),
         "disabled:cursor-not-allowed disabled:opacity-60",
-        size === "sm" ? "h-8 px-3 text-xs" : "h-10 px-5 text-sm",
-        VARIANTS[variant],
         className,
       )}
       {...rest}

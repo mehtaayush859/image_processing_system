@@ -3,6 +3,8 @@ import { NavLink, Outlet } from "react-router";
 
 import { useMe } from "@/api/hooks";
 
+import { Logo } from "./Logo";
+
 const NAV = [
   { to: "/", label: "Library", end: true },
   { to: "/search", label: "Search", end: false },
@@ -32,14 +34,8 @@ export function AppShell() {
       </a>
       <header className="sticky top-0 z-10 border-b border-line bg-canvas/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-6 px-4 sm:px-6">
-          <NavLink to="/" className="flex items-center gap-2 text-base font-bold tracking-tight">
-            <span
-              aria-hidden="true"
-              className="grid size-7 place-items-center rounded-lg bg-accent text-xs text-white"
-            >
-              SG
-            </span>
-            SightGuard
+          <NavLink to="/" className="text-base">
+            <Logo />
           </NavLink>
           <nav aria-label="Main" className="flex flex-1 gap-1 overflow-x-auto">
             {NAV.map((item) => (

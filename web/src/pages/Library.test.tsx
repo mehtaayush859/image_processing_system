@@ -125,7 +125,7 @@ it("pages with Load more", async () => {
   expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
 });
 
-it("a 401 mid-session sends the user back to sign in", async () => {
+it("a 401 mid-session shows the signed-out home page, with sign-in", async () => {
   let expired = false;
   mockApi({
     "GET /v1/me": () => (expired ? apiError(401, "unauthenticated", "not signed in") : json(ME)),
@@ -138,9 +138,11 @@ it("a 401 mid-session sends the user back to sign in", async () => {
   await screen.findByText("No images yet");
   expired = true;
   await client.refetchQueries({ queryKey: ["assets"] });
-  await waitFor(() => {
-    expect(router.state.location.pathname).toBe("/sign-in");
-  });
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "Guard what your AI models see" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Email me a link" })).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/");
 });
 
 it("shows a load failure with its request ID", async () => {
