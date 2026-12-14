@@ -267,6 +267,8 @@ def test_authentication_comes_before_body_validation(client: TestClient) -> None
         {"query": ""},
         {"query": "   "},
         {"query": "x" * 201},
+        {"query": "red\u0000car"},  # Postgres text cannot hold NUL: 400, not a 500
+        {"query": "\u0000"},
         {"query": "red", "limit": 0},
         {"query": "red", "limit": 51},
         {"query": "red", "max_risk": 1.5},

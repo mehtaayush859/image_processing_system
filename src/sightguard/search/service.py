@@ -80,6 +80,9 @@ def _validate(request: SearchRequest) -> None:
         raise SightGuardError(ErrorCode.INVALID_REQUEST, "give exactly one of query, similar_to")
     if request.query is not None and not 1 <= len(request.query.strip()) <= MAX_QUERY_CHARS:
         raise SightGuardError(ErrorCode.INVALID_REQUEST, f"query must be 1-{MAX_QUERY_CHARS} chars")
+    if request.query is not None and "\x00" in request.query:
+        # Postgres text cannot hold NUL: refuse it here, for every transport, not as a 500.
+        raise SightGuardError(ErrorCode.INVALID_REQUEST, "query must not contain NUL characters")
     if not 1 <= request.limit <= MAX_RESULTS:
         raise SightGuardError(ErrorCode.INVALID_REQUEST, f"limit must be 1-{MAX_RESULTS}")
     if request.max_risk is not None and not 0 <= request.max_risk <= 1:
