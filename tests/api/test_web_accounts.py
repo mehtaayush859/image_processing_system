@@ -29,7 +29,15 @@ from tests.conftest import PgUrls
 from tests.images import unique_png
 
 ORIGIN = "http://localhost:5173"
-WEB = WebSettings(public_url=ORIGIN, cookie_secure=False, max_keys_per_user=3)
+# Every TestClient request comes from one address ("testclient"): lift the per-IP and total link
+# limits here; their own tests below use tight values.
+WEB = WebSettings(
+    public_url=ORIGIN,
+    cookie_secure=False,
+    max_keys_per_user=3,
+    links_per_ip_per_hour=100_000,
+    links_per_hour=100_000,
+)
 
 
 def _settings(pg: PgUrls, blob_dir: Path, web: WebSettings = WEB) -> Settings:
@@ -164,6 +172,37 @@ def test_links_per_email_are_rate_limited(client: TestClient) -> None:
     assert limited.status_code == 429
     assert int(limited.headers["retry-after"]) > 0
     assert request_link(client, new_email()).status_code == 202  # other addresses unaffected
+
+
+@pytest.fixture
+def tight_links(pg: PgUrls, blob_dir: Path) -> Iterator[tuple[Settings, ImageService]]:
+    web = WEB.model_copy(update={"links_per_ip_per_hour": 3, "links_per_hour": 5})
+    settings = _settings(pg, blob_dir, web)
+    service = _service(settings, RecordingMailer())
+    yield settings, service
+    service.close()
+
+
+def test_links_per_ip_are_rate_limited(tight_links: tuple[Settings, ImageService]) -> None:
+    """R2: one client cannot make us email many different addresses (mail bombing)."""
+    settings, service = tight_links
+    app = create_app(settings, service)
+    with TestClient(app, client=("198.51.100.7", 1)) as spray:
+        codes = [request_link(spray, new_email()).status_code for _ in range(4)]
+    assert codes == [202, 202, 202, 429]
+    with TestClient(app, client=("198.51.100.8", 1)) as other:
+        assert request_link(other, new_email()).status_code == 202  # another client's own budget
+
+
+def test_links_in_total_are_capped(tight_links: tuple[Settings, ImageService]) -> None:
+    """Many clients together cannot exhaust the mail quota either."""
+    settings, service = tight_links
+    app = create_app(settings, service)
+    codes = []
+    for i in range(6):
+        with TestClient(app, client=(f"198.51.100.{20 + i}", 1)) as c:
+            codes.append(request_link(c, new_email()).status_code)
+    assert codes == [202] * 5 + [429]
 
 
 def test_without_a_mailer_sign_in_is_unavailable(pg: PgUrls, blob_dir: Path) -> None:

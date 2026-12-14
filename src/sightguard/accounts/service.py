@@ -77,6 +77,11 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _hourly(per_hour: int) -> RateLimiter:
+    """``per_hour`` tokens a burst, refilled evenly over the hour."""
+    return RateLimiter(per_hour / 60.0, per_hour)
+
+
 @dataclass(frozen=True, slots=True)
 class WebSession:
     """An authenticated browser session."""
@@ -118,9 +123,9 @@ class AccountService:
         self._mailer = mailer
         self._pepper_text = pepper
         self._pepper = pepper.encode()
-        self._email_limiter = RateLimiter(
-            web.links_per_email_per_hour / 60.0, web.links_per_email_per_hour
-        )
+        self._email_limiter = _hourly(web.links_per_email_per_hour)
+        self._ip_link_limiter = _hourly(web.links_per_ip_per_hour)
+        self._link_limiter = _hourly(web.links_per_hour)
 
     @property
     def settings(self) -> WebSettings:
@@ -133,8 +138,10 @@ class AccountService:
         if self._mailer is None or self._web.public_url is None:
             raise SightGuardError(ErrorCode.UNAVAILABLE, "sign-in by email is not enabled")
         email = normalize_email(raw_email)
+        self._ip_link_limiter.acquire(client_ip or "unknown")
         # Keyed by a digest, so the limiter's memory never holds addresses.
         self._email_limiter.acquire(_sha256(email))
+        self._link_limiter.acquire("all")
         token = secrets.token_urlsafe(32)
         expires = _now() + timedelta(minutes=self._web.link_minutes)
         with self._db.transaction() as conn:

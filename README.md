@@ -494,8 +494,8 @@ the backlog). Before deploying, work through this list.
 
 **Capacity and abuse limits**
 - Rate limits and the `/v1/ask` concurrency cap are per process: total LLM load is
-  processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica until the shared
-  limiter (M10).
+  processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica (there is no
+  shared limiter yet).
 - Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
 
 **Models**
@@ -520,8 +520,9 @@ the backlog). Before deploying, work through this list.
   then `__Host-sg_session`). Serve the app and `/v1` from that one origin: the CSRF check compares `Origin` with it.
 - Use a real mail provider over `starttls` or `tls`, with credentials from the secret manager and an SPF/DKIM-aligned
   sender (`SIGHTGUARD_MAIL__FROM_ADDRESS`). Mailpit is for development only.
-- Sign-up is open: keep the per-email link limit, the per-IP limit and `MAX_KEYS_PER_USER`, and watch `auth.link`
-  and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
+- Sign-up is open: keep the link limits (`LINKS_PER_EMAIL_PER_HOUR`, `LINKS_PER_IP_PER_HOUR`, and
+  `LINKS_PER_HOUR` below your mail provider's quota), the per-IP limit and `MAX_KEYS_PER_USER`, and watch
+  `auth.link` and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
 - Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Run at least one worker:
   it deletes expired `login_tokens` and `sessions` every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`; its
   role sees only their `expires_at` column).
