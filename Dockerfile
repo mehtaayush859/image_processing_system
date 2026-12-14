@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Base images pinned by digest (update via Dependabot).
 # The web app: built once, served as static files by the REST process (SIGHTGUARD_WEB__STATIC_DIR).
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS web
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/.npmrc ./
 RUN npm ci --ignore-scripts --no-audit
@@ -45,4 +45,8 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     SIGHTGUARD_WEB__STATIC_DIR=/app/web
 USER 10001
 EXPOSE 50052 8000
+# Probes whichever server this container runs (REST /healthz, gRPC health), on loopback.
+# The start period covers loading the search model.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+  CMD ["sightguard-healthcheck"]
 CMD ["sightguard-grpc"]

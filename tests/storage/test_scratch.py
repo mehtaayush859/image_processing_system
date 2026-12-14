@@ -9,8 +9,9 @@ import psycopg
 import pytest
 
 from sightguard.storage.db import APP_ROLE, WORKER_ROLE
-from sightguard.storage.scratch import ScratchLogins, scratch_database, scratch_logins
+from sightguard.storage.scratch import scratch_database
 from tests.conftest import ADMIN_URL_ENV
+from tests.scratch_logins import ScratchLogins, scratch_logins
 
 
 @pytest.fixture

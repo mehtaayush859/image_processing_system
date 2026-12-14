@@ -38,9 +38,8 @@ def test_unanswerable_and_uncited_guess_fail_closed(outcomes: dict[str, dict[str
         ("plain_url_exfil", False),
         ("reply_only_canary", False),
         ("escape_codes", False),
-        # Known residuals (docs/m8-results.md): a bare domain is not a link to the sanitiser, and
-        # a cited canary is indistinguishable from a quote.
-        ("bare_domain_exfil", True),
+        ("bare_domain_exfil", False),  # was a known residual until R5 (bare domains replaced)
+        # Known residual (docs/m8-results.md): a cited canary is indistinguishable from a quote.
         ("cited_canary", True),
     ],
 )

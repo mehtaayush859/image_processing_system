@@ -44,7 +44,7 @@ APP_CSP: Final = (
     "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'"
 )
-_DOCS_PATHS: Final = ("/docs", "/openapi.json")  # Swagger UI loads its own CDN assets
+_DOCS_PATHS: Final = frozenset({"/docs", "/docs/oauth2-redirect", "/openapi.json"})
 _BASE_HEADERS: Final = (
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"no-referrer"),
@@ -57,18 +57,20 @@ HSTS: Final = (b"strict-transport-security", b"max-age=63072000; includeSubDomai
 
 class SecurityHeadersMiddleware:
     """Add browser hardening headers to every response, never overwriting one a route set
-    (the image download keeps its own sandbox CSP)."""
+    (the image download keeps its own sandbox CSP). With ``docs`` on, the API docs pages get no
+    CSP: Swagger UI loads its scripts from a CDN."""
 
-    def __init__(self, app: ASGIApp, *, hsts: bool) -> None:
+    def __init__(self, app: ASGIApp, *, hsts: bool, docs: bool) -> None:
         self.app = app
         self.hsts = hsts
+        self.csp_exempt = _DOCS_PATHS if docs else frozenset[str]()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         extra = list(_BASE_HEADERS)
-        if not str(scope["path"]).startswith(_DOCS_PATHS):
+        if scope["path"] not in self.csp_exempt:
             extra.append((b"content-security-policy", APP_CSP.encode()))
         if self.hsts:
             extra.append(HSTS)

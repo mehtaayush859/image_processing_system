@@ -1,4 +1,4 @@
-.PHONY: proto lint format type test audit sast check eval docker db-up db-down \
+.PHONY: proto lint format type test audit sast check eval docker docker-release db-up db-down \
 	openapi web-install web-check web-build web-dev web-e2e-install web-e2e mail-up
 
 UV ?= uv
@@ -40,6 +40,9 @@ eval:  # all suites, scripted model; retrieval needs SIGHTGUARD_EVAL_ADMIN_DATAB
 
 docker:
 	docker build -t sightguard:dev .
+
+docker-release:  # fresh base images and OS patches: a cached apt-get upgrade layer keeps old CVEs
+	docker build --pull --no-cache -t sightguard:release .
 
 db-up:  # local Postgres + pgvector on 127.0.0.1 (needs .env: see .env.example)
 	docker compose up -d --wait db

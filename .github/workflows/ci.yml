@@ -64,7 +64,7 @@ jobs:
           enable-cache: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: uv sync --frozen
@@ -110,7 +110,7 @@ jobs:
           enable-cache: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: uv sync --frozen
@@ -200,7 +200,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -t sightguard:ci .
+      - run: docker build --pull --no-cache -t sightguard:ci .
+      - name: the image's HEALTHCHECK reports a running REST server healthy
+        run: |
+          docker run -d --name sg-health -e SIGHTGUARD_ALLOW_INSECURE_BIND=true \
+            -e SIGHTGUARD_API_KEY_PEPPER="$(openssl rand -hex 24)" sightguard:ci sightguard-rest
+          for _ in $(seq 40); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' sg-health)
+            if [ "$status" = healthy ]; then exit 0; fi
+            sleep 3
+          done
+          docker logs sg-health
+          exit 1
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: sightguard:ci

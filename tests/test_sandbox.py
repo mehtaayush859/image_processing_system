@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -51,7 +52,11 @@ def test_misbehaving_child_is_contained(target: TransformFn, expected: ErrorCode
     assert time.monotonic() - started < FAST.wall_seconds + 2
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is only enforced on Linux")
+# Skipped only on a developer's Mac: CI (Linux) always runs it, and fails it on any other OS.
+@pytest.mark.skipif(
+    sys.platform != "linux" and os.environ.get("CI") != "true",
+    reason="RLIMIT_AS is only enforced on Linux",
+)
 def test_memory_limit() -> None:
     assert code_of(Sandbox(FAST, target=sandbox_targets.allocate_too_much)) is (
         ErrorCode.RESOURCE_EXHAUSTED

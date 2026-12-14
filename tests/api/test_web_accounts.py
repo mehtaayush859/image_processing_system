@@ -566,7 +566,7 @@ def test_security_headers_on_every_response(client: TestClient, mailer: Recordin
         assert resp.headers["referrer-policy"] == "no-referrer"
         assert resp.headers["x-frame-options"] == "DENY"
         assert "strict-transport-security" not in resp.headers  # no TLS configured here
-    assert "content-security-policy" not in client.get("/docs").headers  # Swagger's CDN assets
+    assert client.get("/docs").headers["content-security-policy"] == APP_CSP  # docs are off
 
 
 def test_the_download_keeps_its_own_sandbox_csp(

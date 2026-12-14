@@ -43,7 +43,7 @@ from sightguard.agent.settings import AgentSettings
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.llm.provider import ChatMessage, LlmProvider, Role, ToolCall
 from sightguard.logs import log_event
-from sightguard.rag.answer import keep_known_citations, sanitize
+from sightguard.rag.answer import keep_known_citations, sanitize_answer
 from sightguard.telemetry.tracing import Attributes, mark_error, span
 from sightguard.tools.api import ImageApi, Png
 from sightguard.tools.registry import Tool, ToolError, ToolOutput, error_data, render
@@ -452,7 +452,7 @@ class Agent:
 
     @staticmethod
     def _answer(session: AgentSession, raw: str) -> None:
-        text, citations, _ = keep_known_citations(sanitize(raw), frozenset(session.citable))
+        text, citations, _ = keep_known_citations(sanitize_answer(raw), frozenset(session.citable))
         session.result = AgentResult(
             text or NO_ANSWER_TEXT,
             citations,

@@ -131,6 +131,9 @@ class Settings(BaseSettings):
     # client is the TCP peer. Behind a proxy, list exactly the proxy's address, or every user
     # shares its IP (one rate-limit bucket, useless audit IPs).
     trusted_proxies: list[str] = Field(default_factory=list, max_length=16)
+    # Serve /docs (Swagger UI, which loads scripts from a CDN and so gets no CSP) and
+    # /openapi.json. Off by default: production exposes no schema; turn it on for development.
+    api_docs: bool = False
     limits: Limits = Field(default_factory=Limits)
     rate_limits: RateLimits = Field(default_factory=RateLimits)
     # Storage mode. The URL is for the least-privilege app role (see storage/migrations).

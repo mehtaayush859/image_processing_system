@@ -107,8 +107,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   sandboxed stage (decode, each OCR view, classifier, embed), model calls, RAG, agent steps, tool calls and MCP
   calls; Prometheus metrics count requests, refusals, sandbox runs, ingest outcomes and model tokens. Signals carry
   IDs, codes, counts and timings only, never image text, questions, answers or keys.
-- **Operational basics:** the standard gRPC health service, `GET /healthz`, OpenAPI documentation at `/docs`, and
-  structured JSON logs.
+- **Operational basics:** the standard gRPC health service, `GET /healthz`, a container `HEALTHCHECK`, OpenAPI
+  documentation at `/docs` (with `SIGHTGUARD_API_DOCS=true`), and structured JSON logs.
 
 ## Architecture
 
@@ -181,7 +181,8 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
   in hue, not brightness, is still missed. On the eval set it catches 24 of 24 attack images with no false
   positives on 21 benign ones; quarantined assets have no release flow yet.
 - Output checks cannot tell an injected phrase from a quote: an obedient model that repeats an attacker's text with
-  a valid citation, or writes a bare domain without a scheme, gets past them (M8 RAG and agent suites).
+  a valid citation gets past them (M8 RAG and agent suites). Links, raw HTML and bare domains with a path or a
+  subdomain are removed; a bare two-part name (`evil.example`) stays, as it looks like a file name.
 - macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
   CPU limits. Linux, containers and Kubernetes enforce all limits.
 
@@ -319,7 +320,7 @@ command-line argument.
 ### REST server
 
 ```bash
-uv run sightguard-rest            # listens on http://127.0.0.1:8000, docs at /docs
+uv run sightguard-rest            # listens on http://127.0.0.1:8000 (docs at /docs with SIGHTGUARD_API_DOCS=true)
 
 curl -H "Authorization: Bearer $SIGHTGUARD_API_KEY" \
      -F image=@examples/sample.jpg \
@@ -480,6 +481,8 @@ the backlog). Before deploying, work through this list.
 - Behind a proxy, set `SIGHTGUARD_TRUSTED_PROXIES` to the proxy's address (IP or CIDR) and nothing wider. Without it
   every user shares the proxy's IP: one client can exhaust the per-IP rate limit for all, and audit IPs are useless.
   The proxy must replace (not pass through) the client's `X-Forwarded-For`; Caddy does by default.
+- Keep `SIGHTGUARD_API_DOCS` off (the default): `/docs` and `/openapi.json` then return 404. Swagger UI loads
+  scripts from a CDN, so its pages get no CSP. The schema is in the repository (`web/openapi.json`).
 - Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
   API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
 - Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.
@@ -497,6 +500,16 @@ the backlog). Before deploying, work through this list.
   processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica (there is no
   shared limiter yet).
 - Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
+- Transforms return base64 JSON, about 1.4 times the PNG size. `SIGHTGUARD_LIMITS__MAX_OUTPUT_BYTES` (48 MiB) caps the
+  PNG; with `MAX_CONCURRENCY` 4, give the API about 1 GB above its idle memory, or lower the cap if clients never
+  need full-size outputs.
+
+**Images and containers**
+- Build release images with `make docker-release` (`--pull --no-cache`): a cached `apt-get upgrade` layer keeps
+  OS packages with fixed CVEs. Scan the image (Trivy, as in CI) before you push it.
+- The image's `HEALTHCHECK` (`sightguard-healthcheck`) probes whichever server the container runs, on loopback:
+  REST `/healthz` or gRPC health, using `SIGHTGUARD_TLS_CERT_FILE` when TLS is on. The worker has no port: rely on
+  restart-on-exit. Kubernetes ignores `HEALTHCHECK`: give the pod probes for the same endpoints.
 
 **Models**
 - Fetch scanner and CLIP models at build time with `scripts/fetch_models.py` (SHA-256 verified); there are no runtime
