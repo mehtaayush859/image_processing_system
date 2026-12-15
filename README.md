@@ -40,7 +40,7 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
 | M10 | Web accounts (magic-link sign-in, cookie sessions with CSRF, self-service API keys) and the web app (React + TypeScript) | Complete |
 | M11 | Web features: transforms and thumbnails in the browser, search filters and match reasons, browser and accessibility tests; faint-text scanner view; expired-credential cleanup | Complete |
 | M12 | Server-side agent on the Agent page: runs as the signed-in user, pauses for Approve/Deny before every side effect, keeps conversations in memory only | Complete |
-| M13 | Hosted launch | Planned |
+| M13 | Hosted launch: single-VM production stack; invite-only sign-up, admin commands, retention, Privacy/Terms | In progress |
 
 ## Features
 
@@ -101,7 +101,8 @@ multimodal models, multimodal search, and agent tooling exposed over the Model C
   measures a real local model.
 - **Rate limiting:** token buckets per client IP (before authentication) and per key (after), on both transports.
 - **Command-line client:** `sightguard transform` for image operations, `sightguard ask` and `sightguard agent`,
-  and `sightguard keys create|revoke` and `sightguard db migrate` for administration.
+  and `sightguard keys create|revoke`, `sightguard db migrate` and `sightguard access|users|assets` (invites,
+  account disable/delete, image takedown) for administration.
 - **Observability:** every request gets a server-made ID (`X-Request-ID` / `x-request-id`) that follows it into the
   audit log, the job queue and the worker's logs. OpenTelemetry traces cover both APIs, the ingest job, each
   sandboxed stage (decode, each OCR view, classifier, embed), model calls, RAG, agent steps, tool calls and MCP
@@ -540,15 +541,24 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   then `__Host-sg_session`). Serve the app and `/v1` from that one origin: the CSRF check compares `Origin` with it.
 - Use a real mail provider over `starttls` or `tls`, with credentials from the secret manager and an SPF/DKIM-aligned
   sender (`SIGHTGUARD_MAIL__FROM_ADDRESS`). Mailpit is for development only.
-- Sign-up is open: keep the link limits (`LINKS_PER_EMAIL_PER_HOUR`, `LINKS_PER_IP_PER_HOUR`, and
-  `LINKS_PER_HOUR` below your mail provider's quota), the per-IP limit and `MAX_KEYS_PER_USER`, and watch
-  `auth.link` and `auth.signup` audit volume. Disable an abusive account by setting `users.disabled_at` (as the admin role).
+- Sign-up defaults to invite-only (`SIGHTGUARD_WEB__SIGNUP=invite`): a visitor who is neither a user nor invited
+  gets an "access requested" email instead of a link, and the sign-in page answers the same either way. Approve
+  with `sightguard access invite EMAIL` (`deploy/prod/admin.sh` on the VM; it emails the invitee), see pending
+  requests with `access list`, and set `SIGHTGUARD_WEB__CONTACT_EMAIL` (shown on the Privacy/Terms pages and in
+  emails). Invite yourself first after the first deploy.
+- Keep the link limits (`LINKS_PER_EMAIL_PER_HOUR`, `LINKS_PER_IP_PER_HOUR`, and `LINKS_PER_HOUR` below your mail
+  provider's quota) and `MAX_KEYS_PER_USER`, and watch `auth.link`, `auth.access_request` and `auth.signup` audit
+  volume. `sightguard users disable EMAIL` blocks an account and ends its sessions and keys; `users delete EMAIL
+  --yes` erases it; `assets remove ASSET_ID` takes one image down.
 - Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Run at least one worker:
-  it deletes expired `login_tokens` and `sessions` every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`; its
-  role sees only their `expires_at` column).
+  every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`) it deletes expired `login_tokens` and `sessions`,
+  access requests older than `SIGHTGUARD_INGEST__ACCESS_REQUEST_DAYS` (30), and audit events older than
+  `SIGHTGUARD_INGEST__AUDIT_RETENTION_DAYS` (365; 0 keeps them). Its role sees only the date columns, and audit
+  rows are deleted only through a database function that refuses anything newer than 30 days.
 - Users delete their own account on the Account page (`DELETE /v1/me`): it erases their user, images, scan
   results, keys, sessions, sign-in tokens and agent runs in one transaction. Audit rows stay (opaque IDs and IPs
-  only); state your audit retention in the privacy notice. Backups still hold erased data until they expire.
+  only); the Privacy page (`/privacy`) states the retention periods, so update it if you change them. Backups
+  still hold erased data until they expire.
 
 **Web agent**
 - Run exactly one REST process (no `--workers`, one replica): agent runs live in its memory. Starting the REST
@@ -568,8 +578,8 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   agent sessions that stop on budgets or loops (`agent_run` `stop`). Logs never contain
   questions, answers or image text; keep it that way in any log pipeline.
 - Keep CI gating on tests, pip-audit, gitleaks, Semgrep and Trivy, and rebuild images for OS security updates.
-- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no retention jobs for
-  assets, accounts or audit events (expired sign-in credentials are purged).
+- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no automatic expiry of
+  inactive accounts or their images (users delete them; operators use `users delete`).
 
 ## API reference
 

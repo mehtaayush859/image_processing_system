@@ -221,6 +221,13 @@ class AssetRepository:
             (owner_id, asset_id),
         )
 
+    def owner_of(self, asset_id: str) -> str | None:
+        """Admin only (moderation): the owner of any asset, or None if there is no such asset."""
+        row = self._conn.execute(
+            "SELECT owner_id FROM assets WHERE id = %s", (asset_id,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+
     def page(self, owner_id: str, limit: int, before: str | None) -> list[AssetRecord]:
         """Newest first. ``before`` is the last ID of the previous page (keyset pagination)."""
         cur = self._conn.cursor(row_factory=class_row(AssetRecord))

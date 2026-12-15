@@ -10,6 +10,8 @@ from sightguard.accounts.settings import (
     SECURE_COOKIE,
     MailSecurity,
     MailSettings,
+    NotifySettings,
+    SignupMode,
     WebSettings,
 )
 
@@ -19,7 +21,32 @@ def test_defaults_are_off_and_secure() -> None:
     assert web.public_url is None
     assert web.origin is None
     assert web.cookie_name == SECURE_COOKIE
+    assert web.signup is SignupMode.INVITE  # nobody can sign up unless the operator says so
+    assert web.contact_email is None
     assert MailSettings().host is None
+
+
+@pytest.mark.parametrize("address", ["help@example.com", "a.b+c@mail.example.org"])
+def test_contact_address_accepts_plain_addresses(address: str) -> None:
+    assert WebSettings(contact_email=address).contact_email == address
+
+
+@pytest.mark.parametrize(
+    "address", ["nobody", "a@b", "Name <a@example.com>", "a@example.com\r\nBcc: x@y.com", ""]
+)
+def test_contact_address_refuses_anything_else(address: str) -> None:
+    with pytest.raises(ValidationError, match="contact_email"):
+        WebSettings(contact_email=address)
+
+
+def test_notify_settings_read_the_api_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIGHTGUARD_WEB__PUBLIC_URL", "https://sightguard.example.com")
+    monkeypatch.setenv("SIGHTGUARD_WEB__SIGNUP", "open")
+    monkeypatch.setenv("SIGHTGUARD_MAIL__HOST", "smtp.example.com")
+    settings = NotifySettings()
+    assert settings.web.public_url == "https://sightguard.example.com"
+    assert settings.web.signup is SignupMode.OPEN
+    assert settings.mail.host == "smtp.example.com"
 
 
 @pytest.mark.parametrize(

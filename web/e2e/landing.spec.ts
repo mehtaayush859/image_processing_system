@@ -52,3 +52,14 @@ test("signing in from the home page opens the library", async ({ page }) => {
   await page.goto(await signInLink(email));
   await expect(page.getByRole("heading", { name: "Your images" })).toBeVisible();
 });
+
+test("the privacy and terms pages are public and accessible", async ({ page }) => {
+  await page.goto("/");
+  const project = page.getByRole("contentinfo");
+  await project.getByRole("link", { name: "Privacy" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Privacy" })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole("link", { name: "Terms" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Terms" })).toBeVisible();
+  await expectAccessible(page);
+});

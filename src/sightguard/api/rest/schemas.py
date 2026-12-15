@@ -204,7 +204,16 @@ class MagicLinkIn(BaseModel):
 
 class MagicLinkOut(BaseModel):
     status: Literal["sent"] = "sent"
-    message: str = "If the address can receive email, a sign-in link is on its way."
+    message: str = (
+        "Check your email: it has a sign-in link, or the next step if you are not invited."
+    )
+
+
+class AuthConfigOut(BaseModel):
+    """Public facts the web app needs to word its sign-in and policy pages."""
+
+    signup: Literal["open", "invite"]
+    contact_email: str | None
 
 
 class VerifyIn(BaseModel):

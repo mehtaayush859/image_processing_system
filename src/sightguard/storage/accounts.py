@@ -47,6 +47,11 @@ class KeyInfo:
 
 
 _USER_COLUMNS = "u.id, u.owner_id, u.email, u.created_at, u.disabled_at"
+# Disabling keeps the first disabled_at; enabling clears it.
+_SET_DISABLED = (
+    "UPDATE users SET disabled_at = CASE WHEN %s THEN coalesce(disabled_at, now()) END "
+    "WHERE email = %s RETURNING id, owner_id, email, created_at, disabled_at"
+)
 
 
 def _user(row: tuple[object, ...]) -> UserRecord:
@@ -131,6 +136,37 @@ class UserRepository:
         except psycopg.errors.ObjectInUse:
             return None
         return [str(r[0]) for r in rows]
+
+
+class AdminUserRepository:
+    """Operator-only account actions (the admin role): list, disable, enable."""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self._conn = conn
+
+    def list_all(self) -> list[UserRecord]:
+        rows = self._conn.execute(
+            f"SELECT {_USER_COLUMNS} FROM users u ORDER BY u.created_at, u.id"  # noqa: S608  (constant)
+        ).fetchall()
+        return [_user(row) for row in rows]
+
+    def set_disabled(self, email: str, *, disabled: bool) -> UserRecord | None:
+        """Disable (or re-enable) the account for ``email``; None if there is none.
+
+        Disabling also ends every session and revokes every active API key, because keys are
+        checked against the key table only: a disabled user must lose access everywhere at once.
+        Re-enabling restores sign-in; revoked keys stay revoked."""
+        row = self._conn.execute(_SET_DISABLED, (disabled, email)).fetchone()
+        if row is None:
+            return None
+        user = _user(row)
+        if disabled:
+            self._conn.execute("DELETE FROM sessions WHERE user_id = %s", (user.id,))
+            self._conn.execute(
+                "UPDATE api_keys SET revoked_at = now() WHERE owner_id = %s AND revoked_at IS NULL",
+                (user.owner_id,),
+            )
+        return user
 
 
 class SessionRepository:

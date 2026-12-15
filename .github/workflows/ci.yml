@@ -216,12 +216,12 @@ jobs:
         run: |
           {
             grep -v -e '^SIGHTGUARD_DOMAIN=' -e '^ACME_EMAIL=' -e 'PASSWORD=' -e 'PEPPER=' \
-              -e 'USERNAME=' -e 'FROM_ADDRESS=' deploy/prod/env.example
+              -e 'USERNAME=' -e 'FROM_ADDRESS=' -e 'CONTACT_EMAIL=' deploy/prod/env.example
             printf '%s\n' SIGHTGUARD_DOMAIN=example.test ACME_EMAIL=ops@example.test \
               SIGHTGUARD_MAIL__USERNAME=u@example.test SIGHTGUARD_MAIL__FROM_ADDRESS=u@example.test \
               SIGHTGUARD_MAIL__PASSWORD=placeholder SIGHTGUARD_API_KEY_PEPPER=placeholder \
               SIGHTGUARD_DB_ADMIN_PASSWORD=placeholder SIGHTGUARD_DB_APP_PASSWORD=placeholder \
-              SIGHTGUARD_DB_WORKER_PASSWORD=placeholder
+              SIGHTGUARD_DB_WORKER_PASSWORD=placeholder SIGHTGUARD_WEB__CONTACT_EMAIL=u@example.test
           } >"$RUNNER_TEMP/prod.env"
           docker compose -f deploy/prod/compose.yaml --env-file "$RUNNER_TEMP/prod.env" config -q
           docker run --rm -v "$PWD/deploy/prod:/mnt:ro" -w /mnt --entrypoint sh \

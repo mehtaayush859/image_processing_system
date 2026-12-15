@@ -8,6 +8,7 @@ import { Ask } from "./pages/Ask";
 import { AssetDetail } from "./pages/AssetDetail";
 import { Keys } from "./pages/Keys";
 import { Landing } from "./pages/landing/Landing";
+import { Privacy, Terms } from "./pages/Legal";
 import { Library } from "./pages/Library";
 import { NotFound, RouteError } from "./pages/NotFound";
 import { Search } from "./pages/Search";
@@ -21,6 +22,8 @@ export const routes: RouteObject[] = [
     children: [
       { path: "/sign-in", element: <SignIn /> },
       { path: "/auth/verify", element: <Verify /> },
+      { path: "/privacy", element: <Privacy /> },
+      { path: "/terms", element: <Terms /> },
       {
         // Home: the landing page for visitors, the library for signed-in users.
         path: "/",

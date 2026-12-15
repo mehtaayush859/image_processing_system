@@ -399,6 +399,36 @@
         "title": "AssetPageOut",
         "type": "object"
       },
+      "AuthConfigOut": {
+        "description": "Public facts the web app needs to word its sign-in and policy pages.",
+        "properties": {
+          "contact_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Email"
+          },
+          "signup": {
+            "enum": [
+              "open",
+              "invite"
+            ],
+            "title": "Signup",
+            "type": "string"
+          }
+        },
+        "required": [
+          "signup",
+          "contact_email"
+        ],
+        "title": "AuthConfigOut",
+        "type": "object"
+      },
       "CreatedKeyOut": {
         "properties": {
           "info": {
@@ -673,7 +703,7 @@
       "MagicLinkOut": {
         "properties": {
           "message": {
-            "default": "If the address can receive email, a sign-in link is on its way.",
+            "default": "Check your email: it has a sign-in link, or the next step if you are not invited.",
             "title": "Message",
             "type": "string"
           },
@@ -2936,6 +2966,138 @@
         ]
       }
     },
+    "/v1/auth/config": {
+      "get": {
+        "description": "Who may sign up (`open` or `invite`) and the operator's contact address, for the\nsign-in and policy pages. Public: it holds nothing about any user.",
+        "operationId": "auth_config_v1_auth_config_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthConfigOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Auth Config",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/v1/auth/logout": {
       "post": {
         "operationId": "logout_v1_auth_logout_post",
@@ -3187,7 +3349,7 @@
     },
     "/v1/auth/magic-link": {
       "post": {
-        "description": "Email a one-time sign-in link. The answer is the same whether or not an account\nexists; the first sign-in creates one. 503 `unavailable` when email is not set up.",
+        "description": "Email a one-time sign-in link, or in invite mode (no account, no invite) a note that\naccess was requested. The answer is the same for every address; the first sign-in\ncreates the account. 503 `unavailable` when email is not set up.",
         "operationId": "request_link_v1_auth_magic_link_post",
         "requestBody": {
           "content": {

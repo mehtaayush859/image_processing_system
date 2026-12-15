@@ -22,6 +22,7 @@ from pydantic import (
     Field,
     FilePath,
     NonNegativeFloat,
+    NonNegativeInt,
     PositiveFloat,
     PositiveInt,
     SecretStr,
@@ -39,6 +40,7 @@ from sightguard.rag.settings import RagSettings
 from sightguard.ratelimit import RateLimits
 from sightguard.scan.settings import ScanSettings
 from sightguard.search.settings import SearchSettings
+from sightguard.storage.access import MIN_AUDIT_RETENTION_DAYS
 from sightguard.telemetry.settings import TelemetrySettings
 
 
@@ -55,8 +57,24 @@ class IngestSettings(BaseModel):
     lease_seconds: PositiveInt = 120  # a crashed worker's job is retried after this
     max_attempts: PositiveInt = 3  # N5; counted at claim, so crashes count too
     retry_base_seconds: NonNegativeFloat = 5.0  # backoff: base * 2^(attempt - 1)
-    # How often expired sign-in tokens and sessions are deleted; 0 turns the purge off.
+    # How often retention runs (expired sign-in tokens and sessions, old access requests and
+    # audit events); 0 turns it off.
     purge_interval_seconds: NonNegativeFloat = 3600.0
+    # Access requests (invite mode) not repeated for this many days are deleted.
+    access_request_days: PositiveInt = 30
+    # Audit events older than this are deleted; 0 keeps them forever. At least 30 (also
+    # enforced by the database), so recent evidence always survives.
+    audit_retention_days: NonNegativeInt = 365
+
+    @model_validator(mode="after")
+    def _audit_floor(self) -> Self:
+        days = self.audit_retention_days
+        if 0 < days < MIN_AUDIT_RETENTION_DAYS:
+            raise ValueError(
+                f"ingest.audit_retention_days must be 0 (keep) or at least "
+                f"{MIN_AUDIT_RETENTION_DAYS}"
+            )
+        return self
 
 
 # The worker's sandbox loads OCR (and optionally classifier) runtimes, whose libraries and thread

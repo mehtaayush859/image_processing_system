@@ -5,7 +5,8 @@ One job at a time per process; run more processes for parallelism (claims use SK
 Delivery is at least once, so every step is idempotent (see docs/concepts/m3-idempotency.md):
 
 1. reap jobs whose worker died on their last allowed attempt -> ``rejected: processing_failed``,
-   and, at most once per ``purge_interval_seconds``, delete expired sign-in tokens and sessions,
+   and, at most once per ``purge_interval_seconds``, apply retention: expired sign-in tokens and
+   sessions, stale access requests and old audit events,
 2. claim the next job (lease + attempt counted),
 3. in the sandbox: decode, scan for prompt injection (OCR views + metadata), embed the image if
    it is clean (M5), normalise to PNG,
@@ -40,6 +41,7 @@ from sightguard.sandbox import Sandbox, preload_modules
 from sightguard.scan.model import Verdict
 from sightguard.scan.models import ModelIntegrityError
 from sightguard.scan.prepare import PRELOAD, Prepared, prepare, verify_models
+from sightguard.storage.access import purge_access_requests, purge_audit_events
 from sightguard.storage.accounts import purge_expired_credentials
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
@@ -119,7 +121,7 @@ class IngestWorker:
         """Reap (and purge, when due), then process at most one job. True if a job was
         processed."""
         self._reap()
-        self._purge_expired_credentials()
+        self._apply_retention()
         with self.db.transaction() as conn:
             job = JobRepository(conn).claim(self.settings.lease_seconds, self.settings.max_attempts)
         if job is None:
@@ -231,22 +233,34 @@ class IngestWorker:
             with request_scope(job.request_id):
                 log_event("ingest_reaped", logging.WARNING, asset_id=job.asset_id)
 
-    def _purge_expired_credentials(self) -> None:
-        """Delete expired login tokens and sessions, at most once per purge interval.
+    def _apply_retention(self) -> None:
+        """Delete expired login tokens and sessions, access requests older than
+        ``access_request_days`` and audit events older than ``audit_retention_days`` (unless 0),
+        at most once per purge interval.
 
-        The next run is scheduled before the query, so a database outage is retried an interval
+        The next run is scheduled before the queries, so a database outage is retried an interval
         later instead of on every poll. Logs counts only: never a token, session or email.
         """
-        interval = self.settings.purge_interval_seconds
+        settings = self.settings
         now = time.monotonic()
-        if interval == 0 or now < self._next_purge:
+        if settings.purge_interval_seconds == 0 or now < self._next_purge:
             return
-        self._next_purge = now + interval
+        self._next_purge = now + settings.purge_interval_seconds
         with self.db.transaction() as conn:
             purged = purge_expired_credentials(conn)
-        if purged.login_tokens or purged.sessions:
+            requests = purge_access_requests(conn, settings.access_request_days)
+            audit = (
+                purge_audit_events(conn, settings.audit_retention_days)
+                if settings.audit_retention_days
+                else 0
+            )
+        if purged.login_tokens or purged.sessions or requests or audit:
             log_event(
-                "credentials_purged", login_tokens=purged.login_tokens, sessions=purged.sessions
+                "retention_applied",
+                login_tokens=purged.login_tokens,
+                sessions=purged.sessions,
+                access_requests=requests,
+                audit_events=audit,
             )
 
 
