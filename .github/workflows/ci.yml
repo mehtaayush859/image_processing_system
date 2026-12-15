@@ -212,6 +212,21 @@ jobs:
           done
           docker logs sg-health
           exit 1
+      - name: production deploy files are valid (compose config, ShellCheck)
+        run: |
+          {
+            grep -v -e '^SIGHTGUARD_DOMAIN=' -e '^ACME_EMAIL=' -e 'PASSWORD=' -e 'PEPPER=' \
+              -e 'USERNAME=' -e 'FROM_ADDRESS=' deploy/prod/env.example
+            printf '%s\n' SIGHTGUARD_DOMAIN=example.test ACME_EMAIL=ops@example.test \
+              SIGHTGUARD_MAIL__USERNAME=u@example.test SIGHTGUARD_MAIL__FROM_ADDRESS=u@example.test \
+              SIGHTGUARD_MAIL__PASSWORD=placeholder SIGHTGUARD_API_KEY_PEPPER=placeholder \
+              SIGHTGUARD_DB_ADMIN_PASSWORD=placeholder SIGHTGUARD_DB_APP_PASSWORD=placeholder \
+              SIGHTGUARD_DB_WORKER_PASSWORD=placeholder
+          } >"$RUNNER_TEMP/prod.env"
+          docker compose -f deploy/prod/compose.yaml --env-file "$RUNNER_TEMP/prod.env" config -q
+          docker run --rm -v "$PWD/deploy/prod:/mnt:ro" -w /mnt --entrypoint sh \
+            koalaman/shellcheck-alpine:v0.12.0@sha256:6c27438a73fe4eefccc8ec6043f212f3fa13c29d7588abc24338ecd11c4245dd \
+            -c 'shellcheck -x -s bash *.sh'
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: sightguard:ci

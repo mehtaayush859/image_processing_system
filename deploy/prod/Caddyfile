@@ -1,0 +1,41 @@
+# Caddy: gets and renews the HTTPS certificate (Let's Encrypt) for SIGHTGUARD_DOMAIN, redirects http to
+# https, and forwards to the API. It replaces any X-Forwarded-For a client sends with the real client IP
+# (it trusts no upstream proxies), which the API reads because SIGHTGUARD_TRUSTED_PROXIES names Caddy.
+{
+	email {$ACME_EMAIL}
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+{$SIGHTGUARD_DOMAIN} {
+	encode zstd gzip
+
+	# The API sets CSP, frame and nosniff headers itself; HSTS belongs here, where TLS ends.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
+
+	# Images are at most 10 MiB (SIGHTGUARD_LIMITS__MAX_BYTES); leave room for the request around them.
+	request_body {
+		max_size 16MB
+	}
+
+	reverse_proxy api:8000 {
+		# Above the LLM timeout (60 s) for /v1/ask, if the model is ever turned on.
+		transport http {
+			response_header_timeout 90s
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

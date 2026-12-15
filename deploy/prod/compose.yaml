@@ -1,0 +1,172 @@
+# Production stack for one VM: Caddy (TLS, the only public service) → API (REST + web app) → Postgres,
+# plus the ingest worker. Run from the repository root, as root, with the server's env file:
+#   docker compose -f deploy/prod/compose.yaml --env-file /etc/sightguard/sightguard.env <command>
+# deploy/prod/deploy.sh wraps this. Values come only from that env file (deploy/prod/env.example);
+# each service gets only the variables it needs, and the admin credentials reach only db and migrate.
+name: sightguard-prod  # distinct from the development stack (compose.yaml), so volumes never mix
+
+x-app: &app
+  image: sightguard:prod
+  build:
+    context: ../..
+    args:
+      EXTRAS: "search classifier"
+  read_only: true
+  tmpfs:
+    - /tmp:size=256m  # the sandbox's forkserver socket
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7
+    environment:
+      POSTGRES_USER: sightguard_admin
+      POSTGRES_PASSWORD: ${SIGHTGUARD_DB_ADMIN_PASSWORD:?set in the env file}
+      POSTGRES_DB: sightguard
+      SIGHTGUARD_DB_APP_PASSWORD: ${SIGHTGUARD_DB_APP_PASSWORD:?set in the env file}
+      SIGHTGUARD_DB_WORKER_PASSWORD: ${SIGHTGUARD_DB_WORKER_PASSWORD:?set in the env file}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../postgres/initdb:/docker-entrypoint-initdb.d:ro
+    networks: [backend]  # no published port: only the API, the worker and migrate reach it
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 128m
+    mem_limit: ${SG_DB_MEM:-1g}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sightguard_admin -d sightguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  # One-off: docker compose ... run --rm migrate
+  migrate:
+    <<: *app
+    profiles: [tools]
+    restart: "no"
+    command: ["sightguard", "db", "migrate"]
+    environment:
+      SIGHTGUARD_ADMIN_DATABASE_URL: postgresql://sightguard_admin:${SIGHTGUARD_DB_ADMIN_PASSWORD:?}@db:5432/sightguard
+    networks: [backend]
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck: { disable: true }
+
+  # One-off: download the pinned scanner and CLIP models (SHA-256 verified) into SG_DATA_DIR/models.
+  models:
+    <<: *app
+    profiles: [tools]
+    restart: "no"
+    entrypoint: ["python", "/scripts/fetch_models.py", "/models"]
+    volumes:
+      - ../../scripts:/scripts:ro
+      - ${SG_DATA_DIR:-/srv/sightguard}/models:/models
+    networks: [edge]  # needs the internet (Hugging Face)
+    healthcheck: { disable: true }
+
+  api:
+    <<: *app
+    command: ["sightguard-rest"]
+    environment:
+      SIGHTGUARD_API_KEY_PEPPER: ${SIGHTGUARD_API_KEY_PEPPER:?set in the env file}
+      SIGHTGUARD_DATABASE_URL: postgresql://sightguard_app:${SIGHTGUARD_DB_APP_PASSWORD:?}@db:5432/sightguard
+      SIGHTGUARD_BLOB_DIR: /data/blobs
+      # TLS ends at Caddy; the API is reachable only on the private networks below.
+      SIGHTGUARD_ALLOW_INSECURE_BIND: "true"
+      SIGHTGUARD_TRUSTED_PROXIES: '["172.30.80.10"]'  # Caddy's fixed address on the edge network
+      SIGHTGUARD_API_DOCS: "false"
+      SIGHTGUARD_WEB__PUBLIC_URL: https://${SIGHTGUARD_DOMAIN:?set in the env file}${SG_PUBLIC_PORT_SUFFIX:-}
+      SIGHTGUARD_WEB__COOKIE_SECURE: "true"
+      SIGHTGUARD_WEB__LINKS_PER_HOUR: ${SIGHTGUARD_WEB__LINKS_PER_HOUR:-10}
+      SIGHTGUARD_WEB__LINKS_PER_EMAIL_PER_HOUR: ${SIGHTGUARD_WEB__LINKS_PER_EMAIL_PER_HOUR:-3}
+      SIGHTGUARD_WEB__LINKS_PER_IP_PER_HOUR: ${SIGHTGUARD_WEB__LINKS_PER_IP_PER_HOUR:-5}
+      SIGHTGUARD_WEB__MAX_KEYS_PER_USER: ${SIGHTGUARD_WEB__MAX_KEYS_PER_USER:-5}
+      SIGHTGUARD_MAX_ASSETS_PER_OWNER: ${SIGHTGUARD_MAX_ASSETS_PER_OWNER:-200}
+      SIGHTGUARD_MAIL__HOST: ${SIGHTGUARD_MAIL__HOST:?set in the env file}
+      SIGHTGUARD_MAIL__PORT: ${SIGHTGUARD_MAIL__PORT:-587}
+      SIGHTGUARD_MAIL__SECURITY: ${SIGHTGUARD_MAIL__SECURITY:-starttls}
+      SIGHTGUARD_MAIL__USERNAME: ${SIGHTGUARD_MAIL__USERNAME:?set in the env file}
+      SIGHTGUARD_MAIL__PASSWORD: ${SIGHTGUARD_MAIL__PASSWORD:?set in the env file}
+      SIGHTGUARD_MAIL__FROM_ADDRESS: ${SIGHTGUARD_MAIL__FROM_ADDRESS:?set in the env file}
+      SIGHTGUARD_LLM__PROVIDER: ${SIGHTGUARD_LLM__PROVIDER:-none}
+      SIGHTGUARD_SEARCH__EMBEDDER: clip
+      SIGHTGUARD_SEARCH__MODEL_DIR: /models
+    volumes:
+      - ${SG_DATA_DIR:-/srv/sightguard}/blobs:/data/blobs
+      - ${SG_DATA_DIR:-/srv/sightguard}/models:/models:ro
+    networks:
+      backend: {}
+      edge: {}  # Caddy reaches it here; also its route out to the mail server
+    mem_limit: ${SG_API_MEM:-3g}
+    depends_on:
+      db: { condition: service_healthy }
+
+  worker:
+    <<: *app
+    command: ["sightguard-worker"]
+    environment:
+      SIGHTGUARD_DATABASE_URL: postgresql://sightguard_worker:${SIGHTGUARD_DB_WORKER_PASSWORD:?}@db:5432/sightguard
+      SIGHTGUARD_BLOB_DIR: /data/blobs
+      SIGHTGUARD_SCAN__CLASSIFIER: ${SIGHTGUARD_SCAN__CLASSIFIER:-deberta}
+      SIGHTGUARD_SCAN__MODEL_DIR: /models
+      SIGHTGUARD_SEARCH__EMBEDDER: clip
+      SIGHTGUARD_SEARCH__MODEL_DIR: /models
+    volumes:
+      - ${SG_DATA_DIR:-/srv/sightguard}/blobs:/data/blobs
+      - ${SG_DATA_DIR:-/srv/sightguard}/models:/models:ro
+    networks: [backend]  # internal only: the worker never talks to the internet
+    mem_limit: ${SG_WORKER_MEM:-4g}
+    healthcheck: { disable: true }  # no port; restart-on-exit covers it
+    depends_on:
+      db: { condition: service_healthy }
+
+  caddy:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    environment:
+      SIGHTGUARD_DOMAIN: ${SIGHTGUARD_DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?set in the env file}
+    ports:
+      - "${SG_HTTP_PORT:-80}:80"
+      - "${SG_HTTPS_PORT:-443}:443"
+      - "${SG_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data  # certificates: keep it, or Let's Encrypt rate limits bite on rebuilds
+      - caddy_config:/config
+    networks:
+      edge:
+        ipv4_address: 172.30.80.10
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+networks:
+  backend:
+    internal: true  # no route to the internet
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
