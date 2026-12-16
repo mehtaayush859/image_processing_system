@@ -30,4 +30,4 @@ sudo deploy/prod/admin.sh access invite you@example.com   # sign-up is invite-on
 
 Copy backups and `/etc/sightguard/backup.key` off the server: without the key, backups cannot be decrypted.
 Defaults suit a 12 GB VM (`SG_*_MEM`); the LLM is off (`SIGHTGUARD_LLM__PROVIDER=none`) until you evaluate a
-model (README "Production checklist → Models").
+model ([Production checklist → Models](../../guides/production.md#models)).

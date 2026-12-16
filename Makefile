@@ -35,7 +35,7 @@ sast:  # Semgrep CE in Docker, read-only mount; CI runs the same args (.github/w
 check: lint type test audit
 
 EVAL_ARGS ?= --baseline evals/baseline.json
-eval:  # all suites, scripted model; retrieval needs SIGHTGUARD_EVAL_ADMIN_DATABASE_URL (docs: README)
+eval:  # all suites, scripted model; retrieval needs SIGHTGUARD_EVAL_ADMIN_DATABASE_URL (docs: guides/development.md)
 	$(UV) run --frozen sightguard-eval $(EVAL_ARGS)
 
 docker:

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="SightGuard logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3B82F6"/>
+      <stop offset="1" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <path d="M64 20 L98 33 V62 C98 84 83 100 64 108 C45 100 30 84 30 62 V33 Z" fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M42 64 C49 53 56 48 64 48 C72 48 79 53 86 64 C79 75 72 80 64 80 C56 80 49 75 42 64 Z" fill="#fff"/>
+  <circle cx="64" cy="64" r="9" fill="#1D4ED8"/>
+  <rect x="36" y="62" width="56" height="4" rx="2" fill="#93C5FD" opacity="0.9"/>
+</svg>
