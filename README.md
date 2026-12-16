@@ -465,6 +465,12 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 SightGuard runs as one API process and one worker (a shared rate-limit store and Kubernetes are on
 the backlog). Before deploying, work through this list.
 
+**Single-VM deployment** (`deploy/prod/`, see its README): Docker Compose with Caddy (automatic HTTPS, the only
+public service), the API serving the web app, the worker and Postgres on private networks, plus scripts to prepare
+an Ubuntu server, generate secrets, fetch models, deploy (backup → build → migrate → restart → smoke test), and
+back up or restore (encrypted). It covers the TLS, proxy, docs, database-role, container and backup items below;
+the image is built on the server, so check `docker image ls` after a deploy and scan it with Trivy when you can.
+
 **Secrets and keys**
 - Load `SIGHTGUARD_API_KEY_PEPPER` and the three database passwords from a secret manager, never from a file baked into
   an image. Rotating the pepper invalidates every key, so plan rotations.
@@ -481,7 +487,8 @@ the backlog). Before deploying, work through this list.
 - Behind a proxy, set `SIGHTGUARD_TRUSTED_PROXIES` to the proxy's address (IP or CIDR) and nothing wider. Without it
   every user shares the proxy's IP: one client can exhaust the per-IP rate limit for all, and audit IPs are useless.
   The proxy must replace (not pass through) the client's `X-Forwarded-For`; Caddy does by default.
-- Keep `SIGHTGUARD_API_DOCS` off (the default): `/docs` and `/openapi.json` then return 404. Swagger UI loads
+- Keep `SIGHTGUARD_API_DOCS` off (the default): `/docs` and `/openapi.json` are then not served (404, or the web
+  app's page when it is served from the same process). Swagger UI loads
   scripts from a CDN, so its pages get no CSP. The schema is in the repository (`web/openapi.json`).
 - Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
   API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
