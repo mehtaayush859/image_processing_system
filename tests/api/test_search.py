@@ -296,7 +296,8 @@ def test_searches_are_audited_without_the_query(
     search(client, alice, 404, similar_to=foreign)
     with psycopg.connect(pg.admin) as conn:
         rows = conn.execute(
-            "SELECT action, outcome, asset_id FROM audit_events WHERE owner_id = %s ORDER BY id",
+            "SELECT action, outcome, asset_id FROM audit_events "
+            "WHERE owner_id = %s ORDER BY ts, id",
             (alice.owner_id,),
         ).fetchall()
         dump = str(conn.execute("SELECT * FROM audit_events").fetchall())

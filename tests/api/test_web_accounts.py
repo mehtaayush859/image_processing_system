@@ -706,7 +706,7 @@ def test_deleting_an_account_erases_everything_it_owns(
         assert bob.get(f"/v1/assets/{bob_asset}").status_code == 200  # others are untouched
         with psycopg.connect(pg.admin) as conn:
             actions = conn.execute(
-                "SELECT action FROM audit_events WHERE owner_id = %s ORDER BY id", (owner,)
+                "SELECT action FROM audit_events WHERE owner_id = %s ORDER BY ts, id", (owner,)
             ).fetchall()
         assert actions[-1] == ("account.delete",)  # the audit trail survives, IDs only
 

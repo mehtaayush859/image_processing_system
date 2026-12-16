@@ -25,7 +25,8 @@ def admin_env(monkeypatch: pytest.MonkeyPatch, pg: PgUrls) -> PgUrls:
 def last_audit(pg: PgUrls, key_id: str) -> tuple[str, str] | None:
     with psycopg.connect(pg.admin) as conn:
         row = conn.execute(
-            "SELECT action, transport FROM audit_events WHERE key_id = %s ORDER BY id DESC",
+            "SELECT action, transport FROM audit_events "
+            "WHERE key_id = %s ORDER BY ts DESC, id DESC",
             (key_id,),
         ).fetchone()
     return None if row is None else (row[0], row[1])

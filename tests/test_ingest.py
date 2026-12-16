@@ -135,7 +135,7 @@ def job_row(admin: psycopg.Connection, asset_id: str) -> tuple[object, ...] | No
 def ingest_audits(admin: psycopg.Connection, asset_id: str) -> list[str]:
     rows = admin.execute(
         "SELECT outcome FROM audit_events WHERE action = 'asset.ingest' AND asset_id = %s "
-        "AND transport = 'worker' ORDER BY id",
+        "AND transport = 'worker' ORDER BY ts, id",
         (asset_id,),
     ).fetchall()
     return [outcome for (outcome,) in rows]

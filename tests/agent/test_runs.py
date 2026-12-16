@@ -91,7 +91,7 @@ def row(pg: PgUrls, run_id: str) -> dict[str, Any]:
 def audit(pg: PgUrls, owner: str) -> list[tuple[str, str, str]]:
     with psycopg.connect(pg.admin) as conn:
         rows = conn.execute(
-            "SELECT action, outcome, key_id FROM audit_events WHERE owner_id = %s ORDER BY id",
+            "SELECT action, outcome, key_id FROM audit_events WHERE owner_id = %s ORDER BY ts, id",
             (owner,),
         ).fetchall()
     return [(a, o, k) for a, o, k in rows]

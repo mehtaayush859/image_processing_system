@@ -91,7 +91,7 @@ def received(admin: psycopg.Connection, owner: str) -> str:
 
 def last_cli_action(admin: psycopg.Connection) -> str:
     row = admin.execute(
-        "SELECT action FROM audit_events WHERE transport = 'cli' ORDER BY id DESC LIMIT 1"
+        "SELECT action FROM audit_events WHERE transport = 'cli' ORDER BY ts DESC, id DESC LIMIT 1"
     ).fetchone()
     assert row is not None
     return str(row[0])

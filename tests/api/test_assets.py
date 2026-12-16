@@ -141,7 +141,7 @@ def blob_files(blob_dir: Path) -> set[str]:
 def audit_rows(pg: PgUrls, owner_id: str) -> list[tuple[str, str, str | None]]:
     with psycopg.connect(pg.admin) as conn:
         rows = conn.execute(
-            "SELECT action, outcome, key_id FROM audit_events WHERE owner_id = %s ORDER BY id",
+            "SELECT action, outcome, key_id FROM audit_events WHERE owner_id = %s ORDER BY ts, id",
             (owner_id,),
         ).fetchall()
     return [(a, o, k) for a, o, k in rows]
@@ -456,7 +456,7 @@ def test_unauthenticated_requests_are_audited_without_identity(
     with psycopg.connect(pg.admin) as conn:
         row = conn.execute(
             "SELECT outcome, key_id, owner_id FROM audit_events "
-            "WHERE action = 'auth.denied' ORDER BY id DESC LIMIT 1"
+            "WHERE action = 'auth.denied' ORDER BY ts DESC, id DESC LIMIT 1"
         ).fetchone()
     assert row == ("unauthenticated", None, None)
 
@@ -520,7 +520,7 @@ def test_one_request_id_ties_the_upload_to_its_ingest(
     drain(worker)
     with psycopg.connect(pg.admin) as conn:
         rows = conn.execute(
-            "SELECT action, transport FROM audit_events WHERE request_id = %s ORDER BY id",
+            "SELECT action, transport FROM audit_events WHERE request_id = %s ORDER BY ts, id",
             (request_id,),
         ).fetchall()
     assert rows == [("asset.create", "rest"), ("asset.ingest", "worker")]

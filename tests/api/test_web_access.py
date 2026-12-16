@@ -106,7 +106,8 @@ def test_an_uninvited_address_gets_a_request_note_not_a_link(
     assert exists(admin, "access_requests", email)
     assert not exists(admin, "users", email)
     action = admin.execute(
-        "SELECT action FROM audit_events WHERE action LIKE 'auth.%%' ORDER BY id DESC LIMIT 1"
+        "SELECT action FROM audit_events WHERE action LIKE 'auth.%%' "
+        "ORDER BY ts DESC, id DESC LIMIT 1"
     ).fetchone()
     assert action == ("auth.access_request",)
 
