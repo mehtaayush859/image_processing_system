@@ -23,7 +23,7 @@ it.each([
     expect(router.state.location.pathname).toBe("/sign-in");
   });
   expect(server.find(route)[0]?.headers.get(CSRF_HEADER)).toBe(ME.csrf_token);
-  expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
 });
 
 it("navigation shows the signed-in user and highlights the current page", async () => {

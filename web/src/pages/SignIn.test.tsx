@@ -36,7 +36,7 @@ it("requests a link and shows the check-your-email step", async () => {
   expect(server.find("POST /v1/auth/magic-link")[0]?.body).toEqual({ email: "ada@example.com" });
 
   await user.click(screen.getByRole("button", { name: "Use a different email" }));
-  expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
 });
 
 it("shows rate limiting in words", async () => {
