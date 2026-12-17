@@ -14,6 +14,7 @@ and quarantines images hiding instructions before search, chat or an agent ever 
 [![Postgres + pgvector](https://img.shields.io/badge/Postgres-pgvector-4169E1?logo=postgresql&logoColor=white)](compose.yaml)
 [![MCP server](https://img.shields.io/badge/MCP-server-111827)](#-for-developers-and-agents)
 [![Local models](https://img.shields.io/badge/AI-local%20%26%20offline-16A34A)](#how-it-works)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 [Demo](#-see-it-work) · [Features](#-features) · [How it works](#how-it-works) · [Security](#-security-by-design) · [Quick start](#-quick-start) · [Docs](#-documentation)
 
@@ -260,7 +261,12 @@ CI stays offline: models are scripted or faked, never called for real.
 - [ ] Hosted launch: single VM, invite-only access *(in progress)*
 - [ ] Backlog: Kubernetes, red-team regression suite, remote MCP with OAuth, row-level security
 
+## 📄 License
+
+[MIT](LICENSE) © 2026 Ayush Mehta
+
 <div align="center">
 <br>
 <sub>Started as a two-file gRPC image server; rebuilt milestone by milestone into a security-first AI image platform.</sub>
 </div>
+
