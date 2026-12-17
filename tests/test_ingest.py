@@ -70,6 +70,14 @@ def admin(pg: PgUrls) -> Iterator[psycopg.Connection]:
         yield conn
 
 
+@pytest.fixture(autouse=True)
+def empty_queue(admin: psycopg.Connection) -> None:
+    """Start each test with no jobs. The database is shared by the whole session, and other
+    modules' uploads leave jobs queued whose blobs live in their own temporary folders: a worker
+    here would claim those first (oldest due wins) and never reach this test's job."""
+    admin.execute("DELETE FROM ingest_jobs")
+
+
 @pytest.fixture
 def app_db(pg: PgUrls) -> Iterator[Database]:
     db = Database(pg.app, pool_size=2)
