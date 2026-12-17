@@ -17,7 +17,7 @@ from httpx2 import Response
 from pydantic import SecretStr
 
 from sightguard.accounts.service import AccountService
-from sightguard.accounts.settings import DEV_COOKIE, SECURE_COOKIE, WebSettings
+from sightguard.accounts.settings import DEV_COOKIE, SECURE_COOKIE, SignupMode, WebSettings
 from sightguard.api.rest.app import create_app
 from sightguard.api.rest.web import APP_CSP
 from sightguard.config import Settings
@@ -30,9 +30,10 @@ from tests.images import unique_png
 
 ORIGIN = "http://localhost:5173"
 # Every TestClient request comes from one address ("testclient"): lift the per-IP and total link
-# limits here; their own tests below use tight values.
+# limits here; their own tests below use tight values. Open sign-up: invite mode has its own tests.
 WEB = WebSettings(
     public_url=ORIGIN,
+    signup=SignupMode.OPEN,
     cookie_secure=False,
     max_keys_per_user=3,
     links_per_ip_per_hour=100_000,
@@ -587,7 +588,7 @@ def test_the_download_keeps_its_own_sandbox_csp(
 def test_production_cookie_is_host_prefixed_and_secure(
     pg: PgUrls, blob_dir: Path, mailer: RecordingMailer
 ) -> None:
-    web = WebSettings(public_url="https://sightguard.example.com")
+    web = WebSettings(public_url="https://sightguard.example.com", signup=SignupMode.OPEN)
     settings = _settings(pg, blob_dir, web)
     svc = _service(settings, mailer)
     try:
@@ -705,7 +706,7 @@ def test_deleting_an_account_erases_everything_it_owns(
         assert bob.get(f"/v1/assets/{bob_asset}").status_code == 200  # others are untouched
         with psycopg.connect(pg.admin) as conn:
             actions = conn.execute(
-                "SELECT action FROM audit_events WHERE owner_id = %s ORDER BY id", (owner,)
+                "SELECT action FROM audit_events WHERE owner_id = %s ORDER BY ts, id", (owner,)
             ).fetchall()
         assert actions[-1] == ("account.delete",)  # the audit trail survives, IDs only
 

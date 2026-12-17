@@ -1,6 +1,6 @@
 # Weekly update PRs. Patch and minor bumps arrive grouped (one PR per ecosystem), so the lockfile
 # changes once and CI runs once; majors stay separate PRs, since they need a decision and often
-# matching changes elsewhere (CI, engines, docs). How to review them: README "Dependency updates".
+# matching changes elsewhere (CI, engines, docs). How to review them: guides/development.md "Dependency updates".
 version: 2
 updates:
   - package-ecosystem: uv # pyproject.toml + uv.lock

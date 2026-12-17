@@ -8,10 +8,15 @@
     sightguard ask "when is the report due?"                            # RAG over REST (M6)
     sightguard ask                                                      # one question per line
     sightguard agent "thumbnail my whiteboard" --output-dir out/        # tool-calling agent (M7)
+    sightguard access list | invite EMAIL [--no-email] | revoke EMAIL   # invite-only sign-up
+    sightguard users list | disable EMAIL | enable EMAIL | delete EMAIL --yes
+    sightguard assets remove ASSET_ID                                   # moderation takedown
 
 The API key is read from SIGHTGUARD_API_KEY, never from arguments (which leak into shell history
 and process listings). Database commands use SIGHTGUARD_ADMIN_DATABASE_URL: the admin role owns
 the schema and is the only one allowed to create or revoke keys; the servers never get it.
+The operator commands (access, users, assets) use it too; those that delete images also need
+SIGHTGUARD_BLOB_DIR, and ``access invite`` emails the invitee with the API's mail settings.
 """
 
 from __future__ import annotations
@@ -22,11 +27,16 @@ import os
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import grpc
 import psycopg
 
+from sightguard import admin
+from sightguard.accounts import messages
+from sightguard.accounts.mail import SmtpMailer
+from sightguard.accounts.settings import NotifySettings
 from sightguard.agent.cli import AgentCliError, build_agent
 from sightguard.agent.cli import run as run_agent
 from sightguard.api.grpc.server import ERROR_CODE_KEY
@@ -35,6 +45,7 @@ from sightguard.client import DEFAULT_URL, ApiClient, ApiError
 from sightguard.errors import SightGuardError
 from sightguard.ids import is_ulid
 from sightguard.rag.answer import sanitize
+from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.migrate import MigrationError, migrate
 from sightguard.storage.repositories import (
     OWNER_NAME_RE,
@@ -49,6 +60,7 @@ from sightguard.v1 import image_service_pb2_grpc as pb_grpc
 DEFAULT_TARGET = "localhost:50052"
 ASK_TIMEOUT_SECONDS = 180  # the server bounds generation itself; this only stops a hung socket
 ADMIN_URL_ENV = "SIGHTGUARD_ADMIN_DATABASE_URL"
+BLOB_DIR_ENV = "SIGHTGUARD_BLOB_DIR"
 _OP_HELP = "use flip:horizontal|vertical, rotate:DEG, grayscale or resize:WxH"
 _FLIP_AXES = {"horizontal": pb.Flip.AXIS_HORIZONTAL, "vertical": pb.Flip.AXIS_VERTICAL}
 
@@ -121,6 +133,38 @@ def _parser() -> argparse.ArgumentParser:
         dest="action", required=True
     )
     db.add_parser("migrate", help="apply pending schema migrations")
+
+    access = sub.add_parser("access", help="invite-only sign-up (admin)").add_subparsers(
+        dest="action", required=True
+    )
+    access.add_parser("list", help="open invites and pending access requests")
+    inv = access.add_parser("invite", help="invite an address (approves its request) and email it")
+    inv.add_argument("email")
+    inv.add_argument("--no-email", action="store_true", help="record the invite only")
+    access.add_parser("revoke", help="withdraw an unused invite or drop a request").add_argument(
+        "email"
+    )
+
+    users = sub.add_parser("users", help="manage accounts (admin)").add_subparsers(
+        dest="action", required=True
+    )
+    users.add_parser("list", help="every account, oldest first")
+    users.add_parser("disable", help="block sign-in, end sessions, revoke keys").add_argument(
+        "email"
+    )
+    users.add_parser("enable", help="allow a disabled account to sign in again").add_argument(
+        "email"
+    )
+    delete = users.add_parser("delete", help="erase an account and all its images")
+    delete.add_argument("email")
+    delete.add_argument("--yes", action="store_true", help="confirm: this cannot be undone")
+
+    assets = sub.add_parser("assets", help="moderation (admin)").add_subparsers(
+        dest="action", required=True
+    )
+    assets.add_parser("remove", help="take one image down, whoever owns it").add_argument(
+        "asset_id"
+    )
     return parser
 
 
@@ -298,6 +342,101 @@ def _keys_revoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def _blobs() -> AssetBlobs:
+    """The blob store the API and worker share, for commands that delete images."""
+    root = os.environ.get(BLOB_DIR_ENV)
+    if not root:
+        raise _CliError(f"set {BLOB_DIR_ENV} (the API's blob directory)")
+    return AssetBlobs.local(Path(root))
+
+
+def _when(moment: datetime | None) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M") if moment else "-"
+
+
+def _access_list(_: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        entries = admin.list_access(conn)
+    if not entries:
+        print("no open invites or pending requests")
+    for entry in entries:
+        print(f"{entry.kind:<10} {_when(entry.since)}  {entry.email}")
+    return 0
+
+
+def _notify_invitee(email: str) -> None:
+    """Email the invite; the invite itself is already saved, so a failure is only a warning."""
+    settings = NotifySettings()
+    site, contact = settings.web.public_url, settings.web.contact_email
+    if settings.mail.host is None or site is None:
+        print("note: mail or web.public_url is not configured; tell them yourself", file=sys.stderr)
+        return
+    message = messages.invited(site, contact)
+    try:
+        SmtpMailer(settings.mail).send(email, message.subject, message.body)
+    except SightGuardError:
+        print(
+            "warning: the invite is saved but the email failed; tell them yourself", file=sys.stderr
+        )
+        return
+    print(f"emailed {email}")
+
+
+def _access_invite(args: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        result = admin.invite(conn, args.email)
+    print(f"invited {result.email}" if result.created else f"{result.email} was already invited")
+    if not args.no_email:
+        _notify_invitee(result.email)
+    return 0
+
+
+def _access_revoke(args: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        email = admin.revoke_access(conn, args.email)
+    print(f"removed the invite or request for {email}")
+    return 0
+
+
+def _users_list(_: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        users = admin.list_users(conn)
+    if not users:
+        print("no accounts")
+    for user in users:
+        state = f"disabled {_when(user.disabled_at)}" if user.disabled_at else "active"
+        print(f"{_when(user.created_at)}  {state:<26} {user.email}")
+    return 0
+
+
+def _users_set_disabled(args: argparse.Namespace, *, disabled: bool) -> int:
+    with _admin_connect() as conn:
+        user = admin.set_disabled(conn, args.email, disabled=disabled)
+    if disabled:
+        print(f"disabled {user.email}: sessions ended, API keys revoked")
+    else:
+        print(f"enabled {user.email}: they can sign in again (old keys stay revoked)")
+    return 0
+
+
+def _users_delete(args: argparse.Namespace) -> int:
+    if not args.yes:
+        return _fail("this erases the account and all its images: add --yes to confirm")
+    blobs = _blobs()
+    with _admin_connect() as conn:
+        erased = admin.delete_user(conn, args.email, blobs)
+    print(f"deleted the account and {erased} image(s)")
+    return 0
+
+
+def _assets_remove(args: argparse.Namespace) -> int:
+    blobs = _blobs()
+    with _admin_connect() as conn:
+        owner_id = admin.remove_asset(conn, args.asset_id, blobs)
+    print(f"removed {args.asset_id} (owner {owner_id})")
+    return 0
+
+
 def _db_migrate() -> int:
     with _admin_connect() as conn:
         try:
@@ -317,6 +456,14 @@ def main(argv: list[str] | None = None) -> int:
         ("keys", "create"): _keys_create,
         ("keys", "revoke"): _keys_revoke,
         ("db", "migrate"): lambda _: _db_migrate(),
+        ("access", "list"): _access_list,
+        ("access", "invite"): _access_invite,
+        ("access", "revoke"): _access_revoke,
+        ("users", "list"): _users_list,
+        ("users", "disable"): partial(_users_set_disabled, disabled=True),
+        ("users", "enable"): partial(_users_set_disabled, disabled=False),
+        ("users", "delete"): _users_delete,
+        ("assets", "remove"): _assets_remove,
     }
     try:
         return handlers[args.command, getattr(args, "action", None)](args)

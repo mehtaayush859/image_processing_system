@@ -35,8 +35,15 @@ export function apiError(
 
 export const noContent = (): Response => new Response(null, { status: 204 });
 
+/** Open sign-up unless a test says otherwise: most tests are not about who may sign up. */
+export const OPEN_SIGNUP = { signup: "open", contact_email: null } as const;
+
 export function mockApi(routes: Record<string, Handler | Response>) {
   const calls: Recorded[] = [];
+  const allRoutes: Record<string, Handler | Response> = {
+    "GET /v1/auth/config": json(OPEN_SIGNUP),
+    ...routes,
+  };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request =
       input instanceof Request
@@ -56,7 +63,7 @@ export function mockApi(routes: Record<string, Handler | Response>) {
     };
     calls.push(recorded);
     const key = `${request.method} ${url.pathname}`;
-    const route = routes[key];
+    const route = allRoutes[key];
     if (route === undefined) throw new Error(`unexpected request: ${key}`);
     return route instanceof Response ? route.clone() : route(recorded);
   });

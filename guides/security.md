@@ -1,0 +1,52 @@
+# Security model
+
+[← Back to the README](../README.md)
+
+How SightGuard treats every image, request and model output as hostile. Each layer assumes the one before it may fail.
+
+The service applies defence in depth to untrusted file parsing. Each layer assumes the previous one may fail.
+
+| Layer | Control | Threat addressed |
+|---|---|---|
+| Boundary | API key with scopes, checked before body parsing; strict schemas that reject unknown fields | Unauthenticated use, mass assignment |
+| Size | Byte cap enforced from `Content-Length` and from streamed chunks; gRPC receive limit | Memory exhaustion from large uploads |
+| Format | Format decided by magic bytes; only JPEG, PNG and WebP decoders are enabled | Exploits in rarely used image parsers, MIME spoofing |
+| Header check | Image dimensions are read from the header and checked before decoding | Decompression bombs |
+| Simulation | Every intermediate output size is computed before any pixel operation runs | Transform bombs (for example 1 x 1 resized to 30000 x 30000), rotation amplification |
+| Sandbox | Child process with `RLIMIT_CPU`, `RLIMIT_AS` (Linux), `RLIMIT_FSIZE=0` and `RLIMIT_CORE=0`; wall-clock kill; concurrency cap | Parser crashes, runaway CPU or memory, file writes |
+| Output | PNG re-encode without metadata; stable error codes with server-written messages | Polyglot payloads, metadata leakage, internal error disclosure |
+| Transport | Loopback bind by default; TLS required for any other interface | Network exposure, plaintext traffic |
+| Tenancy | Owner taken from the key, never the request; every asset query filtered by owner; 404 for other owners' assets | IDOR / broken object-level authorization |
+| Database | Servers use a least-privilege role (insert-only audit log, no key writes); audit log protected by triggers | Key minting or audit tampering after an API compromise |
+| Abuse | Per-IP and per-key token buckets; 429 with `Retry-After` | Key brute force, resource exhaustion |
+| Logging | Single-line JSON with escaped control characters; secret-like fields redacted | Log injection and forgery |
+| Telemetry | Request IDs made by the server, never taken from clients; a client's `traceparent` is only linked (not the parent) unless trusted; baggage never read or sent; spans hold IDs, codes, counts and timings, never request content or exception messages; bounded metric labels (route templates, known methods); `/metrics` on loopback by default; OTLP over TLS off-host; framework and MCP SDK auto-telemetry off | Data leakage through traces, trace injection and forced sampling, metric cardinality blow-up |
+| Injection scan | OCR at native and model-input sizes, metadata text, rules and optional classifier; fail closed; database trigger allows `ready` only with a clean report | Prompt injection through image text, image-scaling attacks, metadata injection |
+| Search isolation | Every ranker filters by owner and `ready` before ranking; index rows only for assets with a clean report (trigger), written only by the worker; vectors never returned; queries never logged | Cross-tenant retrieval, searching quarantined content, embedding exfiltration, query data in logs |
+| RAG output and input | Retrieval reuses the owner- and `ready`-filtered search; image text wrapped in escaped `<untrusted_data>` blocks under a fixed system policy; answers stripped of control/bidi characters, markdown images, links and URLs; citations must name sources actually given, else fail closed; one bounded LLM call, no tools; concurrency cap, output and context budgets, DB transaction closed before the model call; LLM client ignores proxies, refuses redirects, caps the reply, plain http only to loopback | Indirect prompt injection, data exfiltration via rendered links, hallucinated or forged citations, terminal escape injection, unbounded LLM consumption |
+| Model supply chain | Every model file pinned by SHA-256 and verified at worker and API start-up; no downloads at runtime | Tampered or swapped models |
+
+**API key design:**
+- Keys have the form `sg_<12-hex id>_<43-char secret>`, and the secret carries 256 bits of entropy.
+- The server stores only `HMAC-SHA256(pepper, id.secret)`. The pepper is supplied through the environment, so a leaked
+  key list cannot be used to authenticate.
+- Comparisons are constant-time. Unknown key IDs are compared against a decoy digest, so response timing does not reveal
+  which IDs exist.
+
+**Measured:** the audit's transform bomb (a 1 x 1 PNG resized to 30000 x 30000) consumed 6 seconds and about 2.7 GB
+of memory on the original server. SightGuard rejects the same request with HTTP 422 in about 0.18 seconds.
+
+**Known limitations:**
+- Rate limits are per process; multiple replicas need a shared store (on the backlog); production runs one API process.
+- Tenant isolation is enforced in the repository layer, not with Postgres row-level security.
+- The worker purges expired sign-in tokens and sessions, old access requests and old audit events; images are kept until their owner or an operator deletes them.
+- The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
+  rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. A
+  contrast-equalised view (CLAHE) reads faint text on flat backgrounds; text that differs from its background only
+  in hue, not brightness, is still missed. On the eval set it catches 24 of 24 attack images with no false
+  positives on 21 benign ones; quarantined assets have no release flow yet.
+- Output checks cannot tell an injected phrase from a quote: an obedient model that repeats an attacker's text with
+  a valid citation gets past them (M8 RAG and agent suites). Links, raw HTML and bare domains with a path or a
+  subdomain are removed; a bare two-part name (`evil.example`) stays, as it looks like a file name.
+- macOS does not enforce `RLIMIT_AS`, so on macOS development machines memory is bounded only by the wall-clock and
+  CPU limits. Linux, containers and Kubernetes enforce all limits.

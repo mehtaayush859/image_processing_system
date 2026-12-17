@@ -79,6 +79,7 @@ def stack_settings(  # noqa: PLR0913  (all keyword-only)
         "SIGHTGUARD_REST_PORT": str(port),
         "SIGHTGUARD_WEB__PUBLIC_URL": origin,
         "SIGHTGUARD_WEB__COOKIE_SECURE": "false",  # plain http on loopback only
+        "SIGHTGUARD_WEB__SIGNUP": "open",  # each test signs up fresh addresses
         "SIGHTGUARD_WEB__STATIC_DIR": str(WEB_DIST),
         "SIGHTGUARD_MAIL__HOST": "127.0.0.1",
         "SIGHTGUARD_MAIL__PORT": str(mail_port),

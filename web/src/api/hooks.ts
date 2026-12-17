@@ -19,6 +19,7 @@ import {
   type AgentRunList,
   type Asset,
   type AssetPage,
+  type AuthConfig,
   type Me,
   type NewKey,
   type SearchBody,
@@ -28,6 +29,7 @@ import { ApiError } from "./errors";
 
 export const keys = {
   me: ["me"] as const,
+  authConfig: ["auth-config"] as const,
   assets: ["assets"] as const,
   asset: (id: string) => ["assets", id] as const,
   scan: (id: string) => ["assets", id, "scan"] as const,
@@ -50,6 +52,23 @@ export function rememberSession(client: QueryClient, me: Me | null): void {
 }
 
 // --- session ------------------------------------------------------------------------------------
+
+/**
+ * Who may sign up and whom to contact, for page copy. Fixed per deployment, so fetched once.
+ * Until it loads (or if it fails) the pages word things for invite-only: the cautious reading.
+ */
+export function useAuthConfig() {
+  const query = useQuery({
+    queryKey: keys.authConfig,
+    queryFn: async (): Promise<AuthConfig> => unwrap(api.GET("/v1/auth/config")),
+    staleTime: Infinity,
+    retry: false,
+  });
+  return {
+    inviteOnly: query.data?.signup !== "open",
+    contactEmail: query.data?.contact_email ?? null,
+  };
+}
 
 /** The signed-in user, or null when signed out (a 401 is an answer here, not an error). */
 export function useMe() {

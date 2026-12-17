@@ -23,6 +23,7 @@ from sightguard.api.rest.deps import (
     image_service,
 )
 from sightguard.api.rest.schemas import (
+    AuthConfigOut,
     CreatedKeyOut,
     DeleteAccountIn,
     KeyIn,
@@ -37,7 +38,7 @@ from sightguard.auth import Scope as KeyScope
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.storage.accounts import KeyInfo
 
-AUTH_PUBLIC_PATHS: Final = frozenset({"/v1/auth/magic-link", "/v1/auth/verify"})
+AUTH_PUBLIC_PATHS: Final = frozenset({"/v1/auth/config", "/v1/auth/magic-link", "/v1/auth/verify"})
 # The app's own bundle, fonts and images only; blob: for images fetched with the session cookie.
 APP_CSP: Final = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
@@ -115,10 +116,18 @@ def _clear_cookie(response: Response, svc: AccountService) -> None:
 
 
 def account_routes(v1: APIRouter) -> None:
+    @v1.get("/auth/config", response_model=AuthConfigOut, tags=["account"])
+    def auth_config(request: Request) -> AuthConfigOut:
+        """Who may sign up (`open` or `invite`) and the operator's contact address, for the
+        sign-in and policy pages. Public: it holds nothing about any user."""
+        web = accounts(request).settings
+        return AuthConfigOut(signup=web.signup.value, contact_email=web.contact_email)
+
     @v1.post("/auth/magic-link", status_code=202, response_model=MagicLinkOut, tags=["account"])
     def request_link(request: Request, body: MagicLinkIn) -> MagicLinkOut:
-        """Email a one-time sign-in link. The answer is the same whether or not an account
-        exists; the first sign-in creates one. 503 `unavailable` when email is not set up."""
+        """Email a one-time sign-in link, or in invite mode (no account, no invite) a note that
+        access was requested. The answer is the same for every address; the first sign-in
+        creates the account. 503 `unavailable` when email is not set up."""
         svc = accounts(request)
         image_service(request).limit_ip(client_ip(request), TRANSPORT)
         check_origin(request, svc)

@@ -4,7 +4,13 @@ Sign-in link
     A 256-bit token, stored only as its SHA-256, single use, valid for ``link_minutes``. The link
     puts it in the URL fragment, so it never reaches server logs or ``Referer`` headers; the page
     POSTs it to ``verify``. The request route answers the same way for every address (no account
-    enumeration); a first verified sign-in creates the account (open sign-up).
+    enumeration); a first verified sign-in creates the account.
+
+Who may sign up (``web.signup``)
+    ``open``: anyone who receives a link. ``invite``: a link goes only to an existing account or
+    an invited address; any other address gets an "access requested" email instead and is
+    recorded for the operator. ``verify`` checks again and consumes the invite in the account's
+    own transaction, so an invite withdrawn after the link was sent creates nothing.
 
 Session
     The cookie value is ``<session ULID>.<secret>``; only ``sha256(secret)`` is stored and it is
@@ -28,14 +34,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
+import psycopg
+
+from sightguard.accounts import messages
 from sightguard.accounts.mail import Mailer
-from sightguard.accounts.settings import WebSettings
+from sightguard.accounts.settings import SignupMode, WebSettings
 from sightguard.assets import audit_ip
 from sightguard.auth import Principal, Scope, generate_key
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import is_ulid, new_ulid
 from sightguard.logs import log_event
 from sightguard.ratelimit import RateLimiter
+from sightguard.storage.access import AccessRequestRepository, InviteRepository
 from sightguard.storage.accounts import (
     KeyInfo,
     LoginTokenRepository,
@@ -59,7 +69,7 @@ _TOKEN_RE: Final = re.compile(r"[A-Za-z0-9_-]{43}")  # secrets.token_urlsafe(32)
 _KEY_NAME_RE: Final = re.compile(r"[A-Za-z0-9 _.-]{1,40}")
 _DECOY_DIGEST: Final = "0" * 64
 INVALID_LINK: Final = "sign-in link is invalid or expired"
-LINK_SUBJECT: Final = "Your SightGuard sign-in link"
+NOT_INVITED: Final = "this address is not invited: request access from the sign-in page"
 
 
 def normalize_email(raw: str) -> str:
@@ -135,7 +145,8 @@ class AccountService:
     # --- sign-in -------------------------------------------------------------------------------
 
     def request_link(self, raw_email: str, transport: str, client_ip: str | None) -> None:
-        """Email a one-time sign-in link. Same outcome whether or not the account exists."""
+        """Email a one-time sign-in link, or (invite mode, no account or invite) an "access
+        requested" note. The caller's answer is the same either way: only the inbox differs."""
         if self._mailer is None or self._web.public_url is None:
             raise SightGuardError(ErrorCode.UNAVAILABLE, "sign-in by email is not enabled")
         email = normalize_email(raw_email)
@@ -143,24 +154,55 @@ class AccountService:
         # Keyed by a digest, so the limiter's memory never holds addresses.
         self._email_limiter.acquire(_sha256(email))
         self._link_limiter.acquire("all")
+        site = self._web.public_url
         token = secrets.token_urlsafe(32)
         expires = _now() + timedelta(minutes=self._web.link_minutes)
         with self._db.transaction() as conn:
-            LoginTokenRepository(conn).insert(_sha256(token), email, expires)
+            if self._may_sign_in(conn, email):
+                LoginTokenRepository(conn).insert(_sha256(token), email, expires)
+                action = "auth.link"
+                message = messages.sign_in_link(
+                    f"{site.rstrip('/')}/auth/verify#token={token}", self._web.link_minutes
+                )
+            else:
+                AccessRequestRepository(conn).record(email)
+                action = "auth.access_request"
+                message = messages.access_requested(site, self._web.contact_email)
             AuditRepository(conn).insert(
-                AuditEvent("auth.link", "ok", transport, client_ip=audit_ip(client_ip))
+                AuditEvent(action, "ok", transport, client_ip=audit_ip(client_ip))
             )
-        link = f"{self._web.public_url.rstrip('/')}/auth/verify#token={token}"
-        body = (
-            "Use this link to sign in to SightGuard:\n\n"
-            f"{link}\n\n"
-            f"It works once and expires in {self._web.link_minutes} minutes.\n"
-            "If you did not ask to sign in, ignore this email.\n"
-        )
-        self._mailer.send(email, LINK_SUBJECT, body)
+        self._mailer.send(email, message.subject, message.body)
+
+    def _may_sign_in(self, conn: psycopg.Connection, email: str) -> bool:
+        """True if ``email`` should get a link: open sign-up, an existing account or an invite."""
+        if self._web.signup is SignupMode.OPEN:
+            return True
+        return UserRepository(conn).find_by_email(email) is not None or InviteRepository(
+            conn
+        ).exists(email)
+
+    def _user_for_sign_in(self, conn: psycopg.Connection, email: str) -> tuple[UserRecord, bool]:
+        """The account for a verified ``email``: existing, or created now when sign-up allows it.
+
+        In invite mode a new account needs the invite, which is deleted in this transaction. If a
+        concurrent first sign-in used the invite a moment earlier, its account is found instead.
+        Raises ``PERMISSION_DENIED`` when the address is neither a user nor invited."""
+        users = UserRepository(conn)
+        existing = users.find_by_email(email)
+        if existing is not None:
+            return existing, False
+        if self._web.signup is SignupMode.INVITE and not InviteRepository(conn).consume(email):
+            raced = users.find_by_email(email)
+            if raced is None:
+                raise SightGuardError(ErrorCode.PERMISSION_DENIED, NOT_INVITED)
+            return raced, False
+        return users.get_or_create(email)
 
     def verify(self, token: str, transport: str, client_ip: str | None) -> IssuedSession:
-        """Consume a sign-in token and start a session, creating the account on first use."""
+        """Consume a sign-in token and start a session, creating the account on first use.
+
+        401 for an invalid, used or expired link; 403 when the address is not invited (any more)
+        or the account is disabled. Every outcome is audited, failures included."""
         if not _TOKEN_RE.fullmatch(token):
             raise SightGuardError(ErrorCode.UNAUTHENTICATED, INVALID_LINK)
         session_id, secret = new_ulid(), secrets.token_urlsafe(32)
@@ -171,31 +213,35 @@ class AccountService:
         with self._db.transaction() as conn:  # the audit row commits even when sign-in fails
             audit = AuditRepository(conn)
             email = LoginTokenRepository(conn).consume(_sha256(token))
+            user: UserRecord | None = None
             if email is None:
                 error = SightGuardError(ErrorCode.UNAUTHENTICATED, INVALID_LINK)
-                audit.insert(AuditEvent("auth.login", error.code, transport, client_ip=ip))
             else:
-                user, created = UserRepository(conn).get_or_create(email)
-                if user.disabled_at is not None:
-                    error = SightGuardError(ErrorCode.PERMISSION_DENIED, "this account is disabled")
-                    denied = AuditEvent(
-                        "auth.login", error.code, transport, owner_id=user.owner_id, client_ip=ip
+                try:
+                    user, created = self._user_for_sign_in(conn, email)
+                except SightGuardError as refused:
+                    error = refused
+            if user is not None and user.disabled_at is not None:
+                error = SightGuardError(ErrorCode.PERMISSION_DENIED, "this account is disabled")
+            owner = user.owner_id if user is not None else None
+            if error is not None:
+                audit.insert(
+                    AuditEvent("auth.login", error.code, transport, owner_id=owner, client_ip=ip)
+                )
+            elif user is not None:
+                SessionRepository(conn).insert(session_id, user.id, _sha256(secret), expires)
+                audit.insert(
+                    AuditEvent(
+                        "auth.signup" if created else "auth.login",
+                        "ok",
+                        transport,
+                        key_id=f"{SESSION_KEY_PREFIX}{session_id}",
+                        owner_id=owner,
+                        client_ip=ip,
                     )
-                    audit.insert(denied)
-                else:
-                    SessionRepository(conn).insert(session_id, user.id, _sha256(secret), expires)
-                    audit.insert(
-                        AuditEvent(
-                            "auth.signup" if created else "auth.login",
-                            "ok",
-                            transport,
-                            key_id=f"{SESSION_KEY_PREFIX}{session_id}",
-                            owner_id=user.owner_id,
-                            client_ip=ip,
-                        )
-                    )
-        if error is not None:
-            raise error
+                )
+        if error is not None or user is None:
+            raise error or SightGuardError(ErrorCode.UNAUTHENTICATED, INVALID_LINK)
         log_event("signed_in", logging.INFO, new_account=created)
         session = WebSession(session_id, user, expires)
         return IssuedSession(session, f"{session_id}.{secret}", created)

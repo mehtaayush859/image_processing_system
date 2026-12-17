@@ -239,6 +239,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Auth Config
+         * @description Who may sign up (`open` or `invite`) and the operator's contact address, for the
+         *     sign-in and policy pages. Public: it holds nothing about any user.
+         */
+        get: operations["auth_config_v1_auth_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/logout": {
         parameters: {
             query?: never;
@@ -287,8 +308,9 @@ export interface paths {
         put?: never;
         /**
          * Request Link
-         * @description Email a one-time sign-in link. The answer is the same whether or not an account
-         *     exists; the first sign-in creates one. 503 `unavailable` when email is not set up.
+         * @description Email a one-time sign-in link, or in invite mode (no account, no invite) a note that
+         *     access was requested. The answer is the same for every address; the first sign-in
+         *     creates the account. 503 `unavailable` when email is not set up.
          */
         post: operations["request_link_v1_auth_magic_link_post"];
         delete?: never;
@@ -614,6 +636,19 @@ export interface components {
              */
             next_cursor: string | null;
         };
+        /**
+         * AuthConfigOut
+         * @description Public facts the web app needs to word its sign-in and policy pages.
+         */
+        AuthConfigOut: {
+            /** Contact Email */
+            contact_email: string | null;
+            /**
+             * Signup
+             * @enum {string}
+             */
+            signup: "open" | "invite";
+        };
         /** CreatedKeyOut */
         CreatedKeyOut: {
             info: components["schemas"]["KeyOut"];
@@ -713,7 +748,7 @@ export interface components {
         MagicLinkOut: {
             /**
              * Message
-             * @default If the address can receive email, a sign-in link is on its way.
+             * @default Check your email: it has a sign-in link, or the next step if you are not invited.
              */
             message: string;
             /**
@@ -2394,6 +2429,125 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScanReportOut"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    auth_config_v1_auth_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthConfigOut"];
                 };
             };
             /** @description Bad Request */

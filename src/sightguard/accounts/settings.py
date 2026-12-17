@@ -2,13 +2,16 @@
 
 ``public_url`` is the origin users open in their browser. Sign-in links point at it, and it is the
 only ``Origin`` accepted on requests authenticated by the session cookie (CSRF defence).
+``signup`` decides who may create an account: anyone (``open``) or invited addresses only
+(``invite``, the default).
 """
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from pathlib import Path
-from typing import Self
+from typing import Final, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -17,13 +20,22 @@ from pydantic import (
     Field,
     PositiveInt,
     SecretStr,
+    field_validator,
     model_validator,
 )
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sightguard.netutil import is_loopback
 
 SECURE_COOKIE = "__Host-sg_session"  # __Host-: Secure, Path=/, no Domain (browser-enforced)
 DEV_COOKIE = "sg_session"  # plain-http development on loopback only
+# A shape check for the operator-set contact address (shown on public pages), not full RFC 5322.
+_CONTACT_RE: Final = re.compile(r"[^\s@<>\"]{1,64}@[A-Za-z0-9.-]{1,189}\.[A-Za-z]{2,63}")
+
+
+class SignupMode(StrEnum):
+    OPEN = "open"  # any address that receives a sign-in link may create an account
+    INVITE = "invite"  # only addresses the operator invited; others are recorded as requests
 
 
 class WebSettings(BaseModel):
@@ -44,6 +56,16 @@ class WebSettings(BaseModel):
     # False only for plain-http development (http://localhost): drops Secure and the __Host-
     # prefix. Refused unless public_url is a loopback http URL.
     cookie_secure: bool = True
+    signup: SignupMode = SignupMode.INVITE
+    # Shown on the Privacy and Terms pages and in emails; None hides the contact line.
+    contact_email: str | None = None
+
+    @field_validator("contact_email")
+    @classmethod
+    def _contact_is_an_address(cls, value: str | None) -> str | None:
+        if value is not None and not _CONTACT_RE.fullmatch(value):
+            raise ValueError("web.contact_email must be a plain address such as a@example.com")
+        return value
 
     @property
     def origin(self) -> str | None:
@@ -104,3 +126,16 @@ class MailSettings(BaseModel):
         if (self.username is None) != (self.password is None):
             raise ValueError("set both mail.username and mail.password, or neither")
         return self
+
+
+class NotifySettings(BaseSettings):
+    """What the operator's CLI needs to email an invite: the site's URL and the mail server.
+
+    Read from the same ``SIGHTGUARD_WEB__*`` and ``SIGHTGUARD_MAIL__*`` variables as the API."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SIGHTGUARD_", env_nested_delimiter="__", extra="ignore", frozen=True
+    )
+
+    web: WebSettings = Field(default_factory=WebSettings)
+    mail: MailSettings = Field(default_factory=MailSettings)

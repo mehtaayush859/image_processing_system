@@ -13,9 +13,10 @@ sudo git clone https://github.com/mehtaayush859/image_processing_system.git /opt
 cd /opt/sightguard
 sudo deploy/prod/setup-server.sh      # Docker, auto security updates, swap, SSH keys-only, firewall, backup cron
 sudo deploy/prod/gen-secrets.sh       # env file + backup key with fresh random secrets (never printed)
-sudo nano /etc/sightguard/sightguard.env   # fill SIGHTGUARD_DOMAIN, ACME_EMAIL, SIGHTGUARD_MAIL__*
+sudo nano /etc/sightguard/sightguard.env   # fill SIGHTGUARD_DOMAIN, ACME_EMAIL, SIGHTGUARD_MAIL__*, CONTACT_EMAIL
 sudo deploy/prod/fetch-models.sh      # pinned CLIP + DeBERTa models, SHA-256 verified (~1.3 GB)
 sudo deploy/prod/deploy.sh            # backup → build → migrate → start → smoke test
+sudo deploy/prod/admin.sh access invite you@example.com   # sign-up is invite-only: invite yourself first
 ```
 
 | Script | Purpose |
@@ -25,7 +26,8 @@ sudo deploy/prod/deploy.sh            # backup → build → migrate → start �
 | `backup.sh` | `pg_dump` + uploaded images, GnuPG AES-256 with the backup key, kept 7 days (nightly via cron) |
 | `restore.sh <db> <blobs>` | replace the database and images from a backup (asks for confirmation) |
 | `logs.sh [service]` | follow logs |
+| `admin.sh access\|users\|assets ...` | operator commands on the admin DB role: `access list\|invite\|revoke`, `users list\|disable\|enable\|delete --yes`, `assets remove ID` |
 
 Copy backups and `/etc/sightguard/backup.key` off the server: without the key, backups cannot be decrypted.
 Defaults suit a 12 GB VM (`SG_*_MEM`); the LLM is off (`SIGHTGUARD_LLM__PROVIDER=none`) until you evaluate a
-model (README "Production checklist → Models").
+model ([Production checklist → Models](../../guides/production.md#models)).

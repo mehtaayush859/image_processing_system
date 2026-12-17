@@ -36,7 +36,7 @@ it("requests a link and shows the check-your-email step", async () => {
   expect(server.find("POST /v1/auth/magic-link")[0]?.body).toEqual({ email: "ada@example.com" });
 
   await user.click(screen.getByRole("button", { name: "Use a different email" }));
-  expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
 });
 
 it("shows rate limiting in words", async () => {
@@ -83,5 +83,38 @@ it("'I've opened the link' picks up a session made in another tab", async () => 
   await user.click(await screen.findByRole("button", { name: "I've opened the link" }));
   await waitFor(() => {
     expect(router.state.location.pathname).toBe("/");
+  });
+});
+
+describe("invite-only sign-up", () => {
+  const inviteOnly = () => json({ signup: "invite", contact_email: "help@example.com" }, 200);
+
+  it("says so before and after the request, without revealing who is invited", async () => {
+    mockApi({
+      "GET /v1/me": signedOut(),
+      "GET /v1/auth/config": inviteOnly(),
+      "POST /v1/auth/magic-link": json({ status: "sent", message: "x" }, 202),
+    });
+    const { user } = renderApp("/sign-in");
+    expect(
+      await screen.findByRole("heading", { name: "Sign in or request access" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/invite-only for now/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com");
+    await user.click(screen.getByRole("button", { name: "Email me a link" }));
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
+    expect(screen.getByText(/request for access is noted/)).toBeInTheDocument();
+  });
+
+  it("words the page for invite-only when the config cannot be read", async () => {
+    mockApi({
+      "GET /v1/me": signedOut(),
+      "GET /v1/auth/config": apiError(503, "unavailable", "accounts are not enabled"),
+    });
+    renderApp("/sign-in");
+    expect(
+      await screen.findByRole("heading", { name: "Sign in or request access" }),
+    ).toBeInTheDocument();
   });
 });

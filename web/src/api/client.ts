@@ -15,6 +15,7 @@ export type ScanReport = components["schemas"]["ScanReportOut"];
 export type SearchBody = components["schemas"]["SearchIn"];
 export type Answer = components["schemas"]["AskOut"];
 export type Me = components["schemas"]["MeOut"];
+export type AuthConfig = components["schemas"]["AuthConfigOut"];
 export type ApiKey = components["schemas"]["KeyOut"];
 export type NewKey = components["schemas"]["KeyIn"];
 export type CreatedKey = components["schemas"]["CreatedKeyOut"];

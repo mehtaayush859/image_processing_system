@@ -1,6 +1,7 @@
 import { useState, type ReactNode, type SyntheticEvent } from "react";
 
-import { useMe, useRequestLink } from "@/api/hooks";
+import { useAuthConfig, useMe, useRequestLink } from "@/api/hooks";
+import { sentDescription } from "@/lib/signup";
 
 import { ErrorAlert } from "./ui/Alert";
 import { Button } from "./ui/Button";
@@ -20,12 +21,13 @@ export interface MagicLinkFormProps {
  * Ask for a one-time sign-in link, then show the "check your email" step.
  *
  * The address is validated before any request. The confirmation never says whether an account
- * exists (the API answers the same either way). "I've opened the link" re-reads the session, so a
+ * or invite exists (the API answers the same either way; only the email differs). "I've opened the link" re-reads the session, so a
  * link opened in another tab signs this one in too: whatever renders the form reacts to `useMe`.
  */
 export function MagicLinkForm({ title, description, headingLevel = "h1" }: MagicLinkFormProps) {
   const Heading = headingLevel;
   const me = useMe();
+  const { inviteOnly } = useAuthConfig();
   const request = useRequestLink();
   const [email, setEmail] = useState("");
   const [touched, setTouched] = useState(false);
@@ -50,8 +52,8 @@ export function MagicLinkForm({ title, description, headingLevel = "h1" }: Magic
       <div>
         <Heading className="text-xl font-bold">Check your email</Heading>
         <p className="mt-2 text-sm text-muted">
-          If <span className="font-semibold text-ink">{sentTo}</span> can sign in, a link is on its
-          way. It works once and expires in 15 minutes.
+          We sent an email to <span className="font-semibold text-ink">{sentTo}</span>.{" "}
+          {sentDescription(inviteOnly)}
         </p>
         <div className="mt-6 flex flex-col gap-2">
           <Button variant="secondary" busy={me.isFetching} onClick={() => void me.refetch()}>

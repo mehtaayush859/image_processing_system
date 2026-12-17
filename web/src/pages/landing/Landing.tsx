@@ -2,9 +2,11 @@ import { clsx } from "clsx";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 
+import { useAuthConfig } from "@/api/hooks";
 import { Logo } from "@/components/Logo";
 import { MagicLinkForm } from "@/components/MagicLinkForm";
 import { buttonStyles } from "@/components/ui/Button";
+import { signInDescription } from "@/lib/signup";
 
 import { DeveloperHub } from "./DeveloperHub";
 import { HeroVisual } from "./HeroVisual";
@@ -228,6 +230,7 @@ export function Landing() {
 }
 
 function Hero() {
+  const { inviteOnly } = useAuthConfig();
   return (
     <section
       aria-labelledby="hero-title"
@@ -256,8 +259,8 @@ function Hero() {
           >
             <MagicLinkForm
               headingLevel="h2"
-              title="Get started"
-              description="Enter your email for a one-time sign-in link. No password; the first link creates your account."
+              title={inviteOnly ? "Get started: invite-only for now" : "Get started"}
+              description={signInDescription(inviteOnly)}
             />
           </div>
           <ul className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted">
@@ -528,6 +531,7 @@ function SecurityBand() {
 }
 
 function CallToAction() {
+  const { inviteOnly } = useAuthConfig();
   return (
     <section
       aria-labelledby="cta-title"
@@ -548,15 +552,16 @@ function CallToAction() {
           Give your AI a safer view
         </h2>
         <p className="relative mt-4 text-lg text-white/70">
-          Sign in with your email and upload your first image. No password; the first link creates
-          your account.
+          {inviteOnly
+            ? "SightGuard is in invite-only early access. Enter your email to sign in, or to ask for an invite."
+            : "Sign in with your email and upload your first image. No password; the first link creates your account."}
         </p>
         <div className="relative mt-8 flex flex-wrap justify-center gap-3">
           <Link
             to="/sign-in"
             className="inline-flex h-12 items-center gap-2 rounded-full bg-accent px-6 font-semibold text-white shadow-accent transition hover:-translate-y-0.5 hover:bg-accent-strong"
           >
-            Get a sign-in link
+            {inviteOnly ? "Sign in or request access" : "Get a sign-in link"}
             <ArrowIcon className="size-4" />
           </Link>
           <a
@@ -619,6 +624,16 @@ function Footer() {
             <li>
               <Link to="/sign-in" className="hover:text-ink">
                 Sign in
+              </Link>
+            </li>
+            <li>
+              <Link to="/privacy" className="hover:text-ink">
+                Privacy
+              </Link>
+            </li>
+            <li>
+              <Link to="/terms" className="hover:text-ink">
+                Terms
               </Link>
             </li>
           </ul>

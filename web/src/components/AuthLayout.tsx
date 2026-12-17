@@ -13,6 +13,14 @@ export function AuthLayout({ children }: { children: ReactNode }) {
           <Logo size="lg" />
         </Link>
         <Card className="p-6 sm:p-8">{children}</Card>
+        <nav aria-label="Policies" className="mt-6 flex justify-center gap-4 text-xs text-subtle">
+          <Link to="/privacy" className="hover:text-ink">
+            Privacy
+          </Link>
+          <Link to="/terms" className="hover:text-ink">
+            Terms
+          </Link>
+        </nav>
       </div>
     </main>
   );
