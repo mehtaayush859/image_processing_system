@@ -49,6 +49,11 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   processes × `SIGHTGUARD_RAG__MAX_CONCURRENT`. Size the model host for that, or run one API replica (there is no
   shared limiter yet).
 - Run the worker on Linux: the sandbox memory limit (`RLIMIT_AS`) is not enforced on macOS.
+- Size the worker's time budget to the CPU. A full scan (10 OCR views, classifier, CLIP) took 20-50 s per image on one
+  Ampere core (measured 2026-12-18), so the library default of 30 s rejects uploads on small VMs. `deploy/prod` sets
+  `SIGHTGUARD_LIMITS__WALL_SECONDS=120`, `CPU_SECONDS=240` (at least wall x threads) and
+  `SIGHTGUARD_INGEST__LEASE_SECONDS=300` (more than wall + queue). On a 6 GB VM also set `SG_API_MEM=2g` and
+  `SG_WORKER_MEM=3g`.
 - Transforms return base64 JSON, about 1.4 times the PNG size. `SIGHTGUARD_LIMITS__MAX_OUTPUT_BYTES` (48 MiB) caps the
   PNG; with `MAX_CONCURRENCY` 4, give the API about 1 GB above its idle memory, or lower the cap if clients never
   need full-size outputs.
