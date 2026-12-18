@@ -17,7 +17,7 @@ type Size = "sm" | "md";
 /** The pill classes of a button, for links that should look like one (e.g. a call to action). */
 export function buttonStyles(variant: Variant = "primary", size: Size = "md"): string {
   return clsx(
-    "inline-flex items-center justify-center gap-2 rounded-full font-semibold transition-colors",
+    "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full font-semibold transition-colors",
     size === "sm" ? "h-8 px-3 text-xs" : "h-10 px-5 text-sm",
     VARIANTS[variant],
   );

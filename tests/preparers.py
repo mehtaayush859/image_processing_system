@@ -8,6 +8,7 @@ colour embedder, so search can be tested end to end offline.
 
 from __future__ import annotations
 
+from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.imaging import Limits, decode_upload, normalize, normalize_decoded
 from sightguard.scan.model import Finding, ScanReport, Source, Verdict
 from sightguard.scan.prepare import Prepared
@@ -45,3 +46,8 @@ def timed(data: bytes, limits: Limits) -> Prepared:
     with clock.stage("scan"), clock.stage("scan.ocr.native"):
         pass
     return Prepared(prepared.normalized, prepared.report, prepared.embedding, clock.stages)
+
+
+def too_slow(data: bytes, limits: Limits) -> Prepared:
+    """What the sandbox raises when a scan outruns its time budget (a transient failure)."""
+    raise SightGuardError(ErrorCode.RESOURCE_EXHAUSTED, "processing time limit reached")

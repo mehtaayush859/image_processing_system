@@ -16,7 +16,7 @@ const NAV = [
 
 function pill({ isActive }: { isActive: boolean }) {
   return clsx(
-    "rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors",
+    "shrink-0 whitespace-nowrap rounded-full px-2 py-1.5 text-[13px] font-medium transition-colors sm:px-3.5 sm:text-sm",
     isActive ? "bg-ink text-white" : "text-muted hover:bg-line/60 hover:text-ink",
   );
 }
@@ -33,11 +33,15 @@ export function AppShell() {
         Skip to content
       </a>
       <header className="sticky top-0 z-10 border-b border-line bg-canvas/90 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-6xl items-center gap-6 px-4 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 pt-3 sm:h-16 sm:flex-nowrap sm:px-6 sm:pt-0">
           <NavLink to="/" className="text-base">
             <Logo />
           </NavLink>
-          <nav aria-label="Main" className="flex flex-1 gap-1 overflow-x-auto">
+          {/* Phones: a full-width second row that scrolls sideways; wider screens: inline. */}
+          <nav
+            aria-label="Main"
+            className="order-last flex w-full items-center overflow-x-auto pb-2 sm:order-none sm:w-auto sm:flex-1 sm:gap-1 sm:pb-0"
+          >
             {NAV.map((item) => (
               <NavLink key={item.to} to={item.to} end={item.end} className={pill}>
                 {item.label}
@@ -50,7 +54,7 @@ export function AppShell() {
             title={me?.email}
             className={({ isActive }) =>
               clsx(
-                "grid size-9 shrink-0 place-items-center rounded-full border text-sm font-semibold",
+                "ml-auto grid size-9 shrink-0 place-items-center rounded-full border text-sm font-semibold sm:ml-0",
                 isActive ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface",
               )
             }

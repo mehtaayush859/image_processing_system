@@ -13,6 +13,14 @@ import { Spinner } from "@/components/ui/Spinner";
 import { formatBytes, formatDate, formatPercent } from "@/lib/format";
 
 const SCANNED = new Set(["ready", "quarantined"]);
+// Why a file was rejected, and what the owner can do about it.
+const REJECTED: Record<string, string> = {
+  processing_failed:
+    "Processing didn't finish in time. Upload the same file again to retry, or try a smaller image.",
+  payload_too_large: "The image is too large (dimensions or pixel count). Try a smaller version.",
+  corrupt_image: "The file is damaged or isn't a complete image.",
+  unsupported_format: "Only JPEG, PNG and WebP images are accepted.",
+};
 const LINK_BUTTON =
   "inline-flex h-10 items-center rounded-full border border-line bg-surface px-5 text-sm font-semibold hover:border-line-strong";
 
@@ -133,7 +141,7 @@ export function AssetDetail() {
                 {data.status === "quarantined"
                   ? "Quarantined images are never served. The scan report explains why."
                   : data.status === "rejected"
-                    ? "This file could not be processed."
+                    ? (REJECTED[data.status_reason ?? ""] ?? "This file could not be processed.")
                     : "Loading preview…"}
               </p>
             )}

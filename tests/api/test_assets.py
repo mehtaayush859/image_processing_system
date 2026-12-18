@@ -36,7 +36,7 @@ from sightguard.storage.repositories import KeyRepository, OwnerRepository
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS, operations
 from tests.conftest import PgUrls
 from tests.images import decode, disallowed_formats, marker_png, unique_png
-from tests.preparers import SUSPICIOUS, clean, suspicious
+from tests.preparers import SUSPICIOUS, clean, suspicious, too_slow
 
 MAX_ASSETS = 5
 
@@ -260,6 +260,41 @@ def test_undecodable_upload_is_rejected_by_the_worker(
     resp = client.get(f"/v1/assets/{asset_id}/content", headers=bearer(alice.ro))
     assert resp.json()["error"]["code"] == "not_ready"
     assert asset_id not in blob_files(blob_dir)
+    # A permanent rejection is final: the same bytes again get the same rejected asset.
+    again = upload(client, alice.rw, data, status=200)
+    assert (again["id"], again["status"]) == (asset_id, "rejected")
+
+
+def test_reupload_retries_an_image_that_failed_processing(
+    client: TestClient, worker: IngestWorker, pg: PgUrls, alice: Tenant, blob_dir: Path
+) -> None:
+    """Retries used up on a transient failure (a slow scan) must not lock the image out."""
+    data = unique_png()
+    first = str(upload(client, alice.rw, data)["id"])
+    db = Database(pg.worker, pool_size=1)
+    db.open()
+    try:
+        failing = IngestWorker(
+            db,
+            AssetBlobs.local(blob_dir),
+            Sandbox(TEST_LIMITS),
+            IngestSettings(max_attempts=1),
+            too_slow,
+        )
+        drain(failing)
+    finally:
+        db.close()
+    body = client.get(f"/v1/assets/{first}", headers=bearer(alice.ro)).json()
+    assert (body["status"], body["status_reason"]) == ("rejected", "processing_failed")
+
+    second = upload(client, alice.rw, data)  # 202: accepted again, as a new asset
+    assert second["status"] == "received"
+    assert second["id"] != first
+    resp = client.get(f"/v1/assets/{first}", headers=bearer(alice.ro))
+    assert resp.status_code == 404  # the failed one is replaced, not duplicated
+    drain(worker)
+    body = client.get(f"/v1/assets/{second['id']}", headers=bearer(alice.ro)).json()
+    assert body["status"] == "ready"
 
 
 # --- M4: injection scan and quarantine ------------------------------------------------------

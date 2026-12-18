@@ -1075,7 +1075,7 @@
   "paths": {
     "/healthz": {
       "get": {
-        "operationId": "healthz_healthz_get",
+        "operationId": "healthz",
         "responses": {
           "200": {
             "content": {
@@ -1084,7 +1084,7 @@
                   "additionalProperties": {
                     "type": "string"
                   },
-                  "title": "Response Healthz Healthz Get",
+                  "title": "Response Healthz",
                   "type": "object"
                 }
               }
@@ -1098,7 +1098,7 @@
         ]
       },
       "head": {
-        "operationId": "healthz_healthz_get",
+        "operationId": "healthz",
         "responses": {
           "200": {
             "content": {
@@ -1107,7 +1107,7 @@
                   "additionalProperties": {
                     "type": "string"
                   },
-                  "title": "Response Healthz Healthz Get",
+                  "title": "Response Healthz",
                   "type": "object"
                 }
               }

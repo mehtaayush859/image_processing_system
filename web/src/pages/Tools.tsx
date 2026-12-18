@@ -241,7 +241,11 @@ function Editor({
               </Button>
             ))}
           </div>
-          <form onSubmit={addResize} className="mt-4 flex items-end gap-2" aria-label="Resize">
+          <form
+            onSubmit={addResize}
+            className="mt-4 flex flex-wrap items-end gap-2"
+            aria-label="Resize"
+          >
             <Input
               label="Width"
               inputMode="numeric"

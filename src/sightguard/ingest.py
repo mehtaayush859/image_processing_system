@@ -47,6 +47,7 @@ from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import check_current
 from sightguard.storage.repositories import (
+    PROCESSING_FAILED,
     AssetRepository,
     AuditEvent,
     AuditRepository,
@@ -72,7 +73,6 @@ PERMANENT = frozenset(
         ErrorCode.LIMIT_EXCEEDED,
     }
 )
-PROCESSING_FAILED = "processing_failed"  # status_reason once retries are used up
 INJECTION_SUSPECTED = "injection_suspected"  # status_reason of a quarantined asset
 SUCCEEDED = frozenset({"ok", "quarantined"})  # outcomes that end with a stored asset
 
