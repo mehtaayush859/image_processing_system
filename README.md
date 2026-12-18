@@ -8,6 +8,7 @@
 A self-hosted image library that reads every upload the way an AI model would,<br>
 and quarantines images hiding instructions before search, chat or an agent ever sees them.
 
+[![Live demo](https://img.shields.io/badge/Live%20demo-sightguard.duckdns.org-0EA5E9?logo=googlechrome&logoColor=white)](https://sightguard.duckdns.org)
 [![CI](https://github.com/mehtaayush859/image_processing_system/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mehtaayush859/image_processing_system/actions/workflows/ci.yml)
 [![Python 3.14](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![React + TypeScript](https://img.shields.io/badge/React-TypeScript-3178C6?logo=typescript&logoColor=white)](web/)
@@ -16,9 +17,11 @@ and quarantines images hiding instructions before search, chat or an agent ever 
 [![Local models](https://img.shields.io/badge/AI-local%20%26%20offline-16A34A)](#how-it-works)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[Demo](#-see-it-work) · [Features](#-features) · [How it works](#how-it-works) · [Security](#-security-by-design) · [Quick start](#-quick-start) · [Docs](#-documentation)
+**[🌐 Try it live](https://sightguard.duckdns.org)** · [Demo](#-see-it-work) · [Features](#-features) · [How it works](#how-it-works) · [Security](#-security-by-design) · [Quick start](#-quick-start) · [Docs](#-documentation)
 
 <img src=".github/assets/demo.gif" alt="SightGuard demo: upload three images, the invoice with hidden instructions is quarantined, search returns only clean images, a transform runs in the sandbox, and the agent pauses for approval before making a thumbnail" width="860">
+
+<sub>The live instance is invite-only: open the site and choose <b>Sign in or request access</b> to ask for an invite.</sub>
 
 </div>
 
@@ -258,7 +261,7 @@ CI stays offline: models are scripted or faked, never called for real.
 - [x] Hybrid search, RAG chat, tool-calling agent, MCP server
 - [x] Eval harness and observability
 - [x] Web app with accounts, browser agent with approvals
-- [ ] Hosted launch: single VM, invite-only access *(in progress)*
+- [x] Hosted launch: single VM, invite-only access ([live](https://sightguard.duckdns.org))
 - [ ] Backlog: Kubernetes, red-team regression suite, remote MCP with OAuth, row-level security
 
 ## 📄 License
