@@ -166,6 +166,18 @@ def test_vector_search_ranks_by_cosine_similarity(
     assert search(app_db, owner, vector=vec(1.0)) == [nearest, near, far]
 
 
+def test_min_similarity_drops_distant_vector_hits_but_not_keyword_hits(
+    app_db: Database, admin: psycopg.Connection, owner: str
+) -> None:
+    near = indexed(admin, owner, vec(1.0, 0.1))  # cosine ~0.995
+    indexed(admin, owner, vec(0.2, 1.0))  # cosine ~0.196: nearest-but-one, still unrelated
+    worded = indexed(admin, owner, vec(0.0, 1.0), "zebra crossing")  # cosine 0
+    assert search(app_db, owner, vector=vec(1.0), min_similarity=0.26) == [near]
+    both = search(app_db, owner, text="zebra", vector=vec(1.0), min_similarity=0.26)
+    assert set(both) == {near, worded}  # the floor never hides a word match
+    assert search(app_db, owner, vector=vec(0.0, 0.0, 1.0), min_similarity=0.26) == []
+
+
 def test_keyword_search_uses_stemmed_ocr_text(
     app_db: Database, admin: psycopg.Connection, owner: str
 ) -> None:

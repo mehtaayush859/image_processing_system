@@ -47,7 +47,9 @@ _VECTOR_RANKS = sql.SQL(
     "  SELECT s.asset_id, s.embedding <=> {target} AS distance {from_} {where_}"
     "  AND s.embedding_model = %(model)s AND {target} IS NOT NULL"
     "  AND (%(similar_to)s::text IS NULL OR s.asset_id <> %(similar_to)s::text)"
-    "  ORDER BY distance LIMIT %(candidates)s) AS nearest)"
+    "  ORDER BY distance LIMIT %(candidates)s) AS nearest"
+    # The relevance floor filters the nearest few, so the HNSW scan stays bounded.
+    " WHERE %(max_distance)s::float8 IS NULL OR distance <= %(max_distance)s::float8)"
 )
 _KEYWORD_RANKS = sql.SQL(
     "keyword_ranks AS ("
@@ -90,6 +92,8 @@ class SearchQuery:
     vector: Embedding | None = None  # vector ranking from an embedded query
     similar_to: str | None = None  # vector ranking from one of the owner's assets
     model: str | None = None  # required with similar_to (with vector it is vector.model)
+    # Vector hits less similar than this (cosine) are dropped: nearest is not always near.
+    min_similarity: float | None = None
     filters: SearchFilters = SearchFilters()
     limit: int = 10
     candidates: int = 100  # per ranker, before fusion
@@ -200,6 +204,7 @@ class SearchIndexRepository:
             "before": query.filters.created_before,
             "max_risk": query.filters.max_risk,
             "candidates": query.candidates,
+            "max_distance": None if query.min_similarity is None else 1.0 - query.min_similarity,
             "rrf_k": query.rrf_k,
             "limit": query.limit,
         }

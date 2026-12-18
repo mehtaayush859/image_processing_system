@@ -17,6 +17,10 @@ class SearchSettings(BaseModel):
     model_dir: Path | None = None  # holds clip/vision and clip/text
     threads: PositiveInt = 2  # onnxruntime intra-op threads per embedder
     candidates: int = Field(default=100, ge=10, le=1000)  # per ranker, before fusion
+    # A text query's image hits need this cosine similarity: CLIP ranks *something* first even
+    # for a word no image shows. Measured on clip-vit-b-32: unrelated pairs 0.12-0.25, matches
+    # from 0.29 (docs/post-deploy-report.md). Keyword hits and "find similar" are not floored.
+    min_similarity: float = Field(default=0.26, ge=0.0, le=1.0)
     rrf_k: PositiveInt = 60  # reciprocal rank fusion constant (Cormack et al., 2009)
     statement_timeout_ms: int = Field(default=2000, ge=100, le=60_000)  # bounds one search
 

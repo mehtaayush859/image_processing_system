@@ -117,7 +117,8 @@ export function Search() {
           (data.items.length === 0 ? (
             <Card>
               <EmptyState title="No matches">
-                Try different words or fewer filters, or upload more images.
+                Only close matches are shown. Try other words or fewer filters, or upload more
+                images.
               </EmptyState>
             </Card>
           ) : (

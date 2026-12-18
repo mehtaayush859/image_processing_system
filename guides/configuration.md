@@ -32,6 +32,7 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_SCAN__VIEW_SIZES` / `__RESAMPLERS` | `[224,336,768,1024]` / `["nearest","bicubic"]` | Worker: downscaled views OCR'd besides the native image |
 | `SIGHTGUARD_SEARCH__EMBEDDER` / `__MODEL_DIR` | `none` / unset | Worker and API: `clip` enables image embeddings and vector search (needs the model directory) |
 | `SIGHTGUARD_SEARCH__CANDIDATES` / `__RRF_K` | `100` / `60` | Candidates per ranker before fusion; RRF constant |
+| `SIGHTGUARD_SEARCH__MIN_SIMILARITY` | `0.26` | Cosine similarity a text query's image match needs (keyword matches and "find similar" are not floored); raise it for fewer, closer matches |
 | `SIGHTGUARD_SEARCH__STATEMENT_TIMEOUT_MS` | `2000` | Per-search database time budget (503 `busy` when exceeded) |
 | `SIGHTGUARD_AGENT__MAX_STEPS` / `__MAX_TOOL_CALLS` | `8` / `12` | Agent: model calls and tool calls per session |
 | `SIGHTGUARD_AGENT__MAX_TOKENS` / `__WALL_SECONDS` | `40000` / `120` | Agent: tokens (prompt + output, summed over steps) and wall time per session |

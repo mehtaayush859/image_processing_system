@@ -25,6 +25,8 @@ from sightguard.telemetry.tracing import current_traceparent
 
 OWNER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")  # same rule as the owners CHECK
 _QUOTA_LOCK_CLASS = 1  # two-int advisory-lock space, separate from the migration lock
+# status_reason once the worker's retries are used up: transient, so a re-upload retries it.
+PROCESSING_FAILED = "processing_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,9 +184,10 @@ class AssetRepository:
         """Insert ``asset`` as ``received``; return ``(record, created)``.
 
         Idempotent per owner and upload hash: if the owner already has these bytes, the existing
-        asset is returned with ``created=False`` and the quota is not charged. A per-owner
-        advisory lock serialises check-then-insert, so concurrent uploads can neither overshoot
-        the quota nor race the unique ``(owner_id, sha256)`` index.
+        asset is returned with ``created=False`` and the quota is not charged. The exception is an
+        asset rejected as ``processing_failed``: it is replaced, so uploading again retries it.
+        A per-owner advisory lock serialises check-then-insert, so concurrent uploads can neither
+        overshoot the quota nor race the unique ``(owner_id, sha256)`` index.
         """
         self._conn.execute(
             "SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (_QUOTA_LOCK_CLASS, owner_id)
@@ -196,7 +199,11 @@ class AssetRepository:
             (owner_id, asset.sha256),
         )
         if existing is not None:
-            return existing, False
+            if (existing.status, existing.status_reason) != ("rejected", PROCESSING_FAILED):
+                return existing, False
+            # Retries ran out on a transient failure (time limit, crash): its blobs are gone, so
+            # the same bytes may try again as a new asset. Permanent rejections stay put.
+            self.delete(owner_id, existing.id)
         count = _returned(
             self._conn.execute(
                 "SELECT count(*) FROM assets WHERE owner_id = %s", (owner_id,)

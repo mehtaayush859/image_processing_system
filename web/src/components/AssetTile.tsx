@@ -12,7 +12,7 @@ export function AssetThumb({ asset, className }: { asset: Asset; className?: str
   return (
     <div className={`relative aspect-[4/3] overflow-hidden bg-canvas ${className ?? ""}`}>
       {blob ? (
-        <BlobImage blob={blob} alt="" className="size-full object-cover" />
+        <BlobImage blob={blob} alt="" className="size-full object-contain" />
       ) : (
         <div className="grid size-full place-items-center text-xs text-subtle">
           {asset.status === "ready" ? "Loading…" : "No preview"}
@@ -38,7 +38,7 @@ export function AssetTile({ asset, footer }: { asset: Asset; footer?: React.Reac
         </div>
         <div className="flex items-center justify-between gap-2 px-3.5 py-3 text-xs text-muted">
           <span className="font-semibold uppercase text-ink">{asset.source_format}</span>
-          <span>{formatBytes(asset.size_bytes)}</span>
+          <span className="hidden sm:inline">{formatBytes(asset.size_bytes)}</span>
           <span>{formatDate(asset.created_at)}</span>
         </div>
         <span className="sr-only">Open image {asset.id}</span>
@@ -49,5 +49,9 @@ export function AssetTile({ asset, footer }: { asset: Asset; footer?: React.Reac
 }
 
 export function AssetGrid({ children }: { children: React.ReactNode }) {
-  return <ul className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">{children}</ul>;
+  return (
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3 sm:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] sm:gap-4">
+      {children}
+    </ul>
+  );
 }

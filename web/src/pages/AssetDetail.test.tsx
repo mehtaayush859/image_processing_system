@@ -96,6 +96,18 @@ it("deletes after confirmation, with the CSRF token", async () => {
   expect(server.find(`DELETE /v1/assets/${a.id}`)[0]?.headers.get(CSRF_HEADER)).toBe(ME.csrf_token);
 });
 
+it.each([
+  ["processing_failed", /Upload the same file again to retry/],
+  ["payload_too_large", /image is too large/],
+  ["corrupt_image", /damaged/],
+  ["something_new", /could not be processed/],
+])("explains a %s rejection", async (reason, message) => {
+  const a = asset({ status: "rejected", status_reason: reason });
+  mockApi({ "GET /v1/me": json(ME), [`GET /v1/assets/${a.id}`]: json(a) });
+  renderApp(`/assets/${a.id}`);
+  expect(await screen.findByText(message)).toBeInTheDocument();
+});
+
 it("polls while the image is being scanned", async () => {
   const a = asset({ status: "received" });
   let calls = 0;

@@ -180,6 +180,17 @@ def test_text_query_ranks_by_meaning_and_by_words(
     assert by_id[blue]["keyword_rank"] == 1
 
 
+def test_a_query_no_image_shows_finds_nothing(
+    client: TestClient, ingest: Ingest, alice: Tenant
+) -> None:
+    """Nearest is not near: without the similarity floor every image came back for "zebra"."""
+    ingest(client, alice, text_png(RED, "budget"))
+    ingest(client, alice, text_png(GREEN, "lunch"))
+    result = search(client, alice, query="zebra")
+    assert result["rankers"] == ["vector", "keyword"]
+    assert ids(result) == []
+
+
 def test_similar_to_finds_the_closest_images(
     client: TestClient, ingest: Ingest, alice: Tenant
 ) -> None:

@@ -28,7 +28,6 @@ from sightguard.ids import is_ulid, new_ulid
 from sightguard.imaging import Limits
 from sightguard.ingest import (
     INJECTION_SUSPECTED,
-    PROCESSING_FAILED,
     IngestWorker,
     Preparer,
     main,
@@ -40,6 +39,7 @@ from sightguard.scan.prepare import Prepared
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import (
+    PROCESSING_FAILED,
     AssetRecord,
     AssetRepository,
     Job,

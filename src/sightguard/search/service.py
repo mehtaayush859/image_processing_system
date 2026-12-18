@@ -150,6 +150,7 @@ class SearchService:
             vector=vector,
             similar_to=request.similar_to,
             model=model,
+            min_similarity=self._settings.min_similarity if vector is not None else None,
             filters=SearchFilters(request.created_after, request.created_before, request.max_risk),
             limit=request.limit,
             candidates=self._settings.candidates,
