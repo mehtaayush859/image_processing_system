@@ -36,6 +36,11 @@ def test_healthz_is_public(rest_client: TestClient) -> None:
     assert rest_client.get("/healthz").json() == {"status": "ok"}
 
 
+def test_healthz_answers_head(rest_client: TestClient) -> None:
+    """Uptime monitors probe with HEAD; a 405 would page as an outage."""
+    assert rest_client.head("/healthz").status_code == 200
+
+
 def test_body_cap_rejects_before_reading(rest_client: TestClient, keys: Keys) -> None:
     """SR-03: a declared oversize body is refused from Content-Length alone."""
     resp = rest_client.post(

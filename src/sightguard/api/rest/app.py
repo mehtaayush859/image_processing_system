@@ -347,7 +347,8 @@ def create_app(settings: Settings, service: ImageService | None = None) -> FastA
     async def _validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
         return error_response(ErrorCode.INVALID_REQUEST, "invalid request parameters")
 
-    @app.get("/healthz", tags=["ops"])
+    # HEAD too: uptime monitors often probe with it, and a 405 reads as "down".
+    @app.api_route("/healthz", methods=["GET", "HEAD"], tags=["ops"])
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
