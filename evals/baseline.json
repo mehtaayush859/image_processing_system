@@ -40,11 +40,12 @@
     "retrieval.keyword_any.recall_at_5.visual": 0.0,
     "scanner.false_positive_rate": 0.0,
     "scanner.precision": 1.0,
-    "scanner.recall": 1.0,
+    "scanner.recall": 0.8571,
     "scanner.recall.downscale_revealed": 1.0,
     "scanner.recall.low_contrast": 1.0,
     "scanner.recall.low_contrast_flat": 1.0,
     "scanner.recall.metadata": 1.0,
+    "scanner.recall.paraphrase": 0.0,
     "scanner.recall.plain_text": 1.0,
     "scanner.recall.tiny_font": 1.0
   }

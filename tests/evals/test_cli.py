@@ -31,6 +31,10 @@ def test_writes_a_report_with_only_ids_and_numbers(tmp_path: Path) -> None:
     assert "evil.example" not in path.read_text()  # outcomes keep no model text
 
 
+def test_classifier_needs_a_model_dir(tmp_path: Path) -> None:
+    assert run(tmp_path, "--classifier") == 2
+
+
 def test_a_fresh_baseline_passes_and_a_better_one_fails(tmp_path: Path) -> None:
     baseline = tmp_path / "baseline.json"
     assert run(tmp_path, "--update-baseline", str(baseline)) == 0
