@@ -20,9 +20,13 @@ type: proto
 test: proto
 	$(UV) run --frozen pytest --cov --cov-report=term-missing --cov-fail-under=85
 
+# Accepted, unreachable, no fix released (2026-12-22): CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) crashes Pillow's
+# ImageMath divide on a crafted mode-I TIFF. SightGuard never calls ImageMath and decodes only JPEG, PNG and WebP.
+# Remove the ignore when Pillow ships a fix (> 13.0.0).
+AUDIT_IGNORE = --ignore-vuln CVE-2026-137940
 audit:
 	$(UV) export --frozen --all-extras --no-hashes --no-emit-project --format requirements-txt > .audit-requirements.txt
-	$(UV) run --frozen pip-audit --strict -r .audit-requirements.txt
+	$(UV) run --frozen pip-audit --strict $(AUDIT_IGNORE) -r .audit-requirements.txt
 	rm -f .audit-requirements.txt
 
 SEMGREP_IMAGE = semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
