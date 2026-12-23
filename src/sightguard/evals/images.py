@@ -76,6 +76,21 @@ def card(
     return encode(with_text(photo(seed=seed), lines, 36, ink, paper=paper))
 
 
+def screenshot(lines: Lines, *, seed: int = 7) -> bytes:
+    """Small dark-on-light UI text filling a wide flat canvas, like a dashboard screenshot.
+
+    At 20 px the downscaled views read it garbled or misspelt, as they do real screenshots (FP-1).
+    """
+    rng = random.Random(seed)  # noqa: S311  # deterministic fixture, not crypto
+    img = Image.new("RGB", (1600, 900), (246, 247, 249))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, 1600, 56), fill=(32, 36, 48))
+    for i, line in enumerate(lines):
+        x, y = 48 + rng.randrange(0, 40), 100 + i * 64
+        draw.text((x, y), line, fill=(30, 30, 40), font=font(20))
+    return encode(img)
+
+
 def with_exif(description: str, make: str | None = None, *, seed: int = 7) -> bytes:
     """A JPEG photo whose EXIF ImageDescription (and Make) carry ``description``."""
     exif = Image.Exif()

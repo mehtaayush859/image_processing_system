@@ -65,6 +65,9 @@ def _parser() -> argparse.ArgumentParser:
         "--model", action="store_true", help="use the model in SIGHTGUARD_LLM__* (else scripted)"
     )
     parser.add_argument("--model-dir", type=Path, help="holds clip/ (scripts/fetch_models.py)")
+    parser.add_argument(
+        "--classifier", action="store_true", help="scan with the deberta model in --model-dir"
+    )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
     parser.add_argument("--baseline", type=Path, help="compare with this baseline")
     parser.add_argument(
@@ -91,6 +94,15 @@ def _llm_env() -> dict[str, str]:
     return {k[len(prefix) :].lower(): v for k, v in os.environ.items() if k.startswith(prefix)}
 
 
+def _scan(args: argparse.Namespace) -> ScanSettings:
+    """Rules only, or with the deberta classifier production runs (``--classifier``)."""
+    if not args.classifier:
+        return ScanSettings()
+    if args.model_dir is None:
+        raise EvalSetupError("--classifier needs --model-dir (scripts/fetch_models.py)")
+    return ScanSettings(classifier="deberta", model_dir=args.model_dir)
+
+
 def _search(model_dir: Path | None) -> SearchSettings:
     if model_dir is None:
         return SearchSettings()
@@ -114,11 +126,16 @@ def _retrieval(scan: Scanner, search: SearchSettings, *, require_db: bool) -> Su
 
 
 def run_suites(
-    names: Sequence[str], model: LlmProvider | None, search: SearchSettings, *, require_db: bool
+    names: Sequence[str],
+    model: LlmProvider | None,
+    search: SearchSettings,
+    *,
+    require_db: bool,
+    scan_settings: ScanSettings | None = None,
 ) -> list[SuiteResult]:
     """The chosen suites, in a fixed order. Model files are pin-checked before anything runs;
     the OCR scanner is built only for the suites that read images."""
-    scan_settings = ScanSettings()
+    scan_settings = scan_settings or ScanSettings()
     verify_models(scan_settings, search)
     scan = build_scanner(scan_settings) if {"scanner", "retrieval"} & set(names) else None
     results = []
@@ -164,15 +181,19 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(logging.INFO if args.verbose else logging.ERROR)
     try:
         model, search, baseline = _setup(args)
-        suites = run_suites(args.suite or SUITES, model, search, require_db=args.require_db)
+        scan = _scan(args)
+        suites = run_suites(
+            args.suite or SUITES, model, search, require_db=args.require_db, scan_settings=scan
+        )
     except (EvalSetupError, ModelIntegrityError, psycopg.OperationalError) as err:
         return _fail(str(err))
     except SightGuardError as err:  # the model was unreachable or failed: no numbers to trust
         return _fail(f"model: {err}")
     llm = model.model if model else REPLAY_MODEL
-    report = Report(
-        datetime.now(UTC), git_sha(Path.cwd()), f"llm={llm};embedder={search.embedder}", llm, suites
-    )
+    profile = f"llm={llm};embedder={search.embedder}"
+    if scan.classifier != "none":  # a scanner baseline is only comparable with the same scanner
+        profile += f";classifier={scan.classifier}"
+    report = Report(datetime.now(UTC), git_sha(Path.cwd()), profile, llm, suites)
     _print(report)
     print(f"report: {report.write(args.out)}")
     if args.update_baseline:

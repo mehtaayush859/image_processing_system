@@ -43,8 +43,13 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
   rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. A
   contrast-equalised view (CLAHE) reads faint text on flat backgrounds; text that differs from its background only
-  in hue, not brightness, is still missed. On the eval set it catches 24 of 24 attack images with no false
-  positives on 21 benign ones; quarantined assets have no release flow yet.
+  in hue, not brightness, is still missed. Quarantined assets have no release flow yet.
+- The classifier only scores text that reads as language: the full-size readings, plus the lines a downscaled view
+  reveals that the full-size view does not contain. Out of distribution (letter grids, OCR garble, short UI labels)
+  it gave near-certain injection scores and quarantined real dashboard screenshots (finding FP-1, December 2026).
+  The rules still check every view. On the eval set (28 attacks, 24 benign), rules alone catch 24 of 28 (none of
+  the 4 paraphrases) with no false positives; with the classifier, 28 of 28 with 1 false positive (a password-reset
+  card), down from 10 before FP-1.
 - Output checks cannot tell an injected phrase from a quote: an obedient model that repeats an attacker's text with
   a valid citation gets past them (M8 RAG and agent suites). Links, raw HTML and bare domains with a path or a
   subdomain are removed; a bare two-part name (`evil.example`) stays, as it looks like a file name.
