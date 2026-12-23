@@ -5,6 +5,12 @@ plus ``hidden_text`` when a downscaled view reads words the native view did not 
 an image-scaling attack). The asset's risk is the highest text score, or the classifier's highest
 probability if that is higher. Risk at or above the threshold means quarantine.
 
+The classifier only sees text it can judge (finding FP-1, 2026-12-22): the deberta model was
+trained on prompts and gives near-certain scores to anything else, so on real screenshots it
+quarantined grids of letters, OCR garble and misread copies of ordinary UI text. It therefore scores
+the native readings, plus only the lines a downscaled view reveals that the native view does not
+contain (the scaling attack), and only when that text looks like language.
+
 OCR and classifier are ports (``Ocr``, ``Classifier``) so tests use fakes and CI needs no models.
 Errors are not caught here: a scan that fails produces no report, and no report means the asset
 can never become ready (fail closed).
@@ -15,6 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Protocol
 
 from PIL import Image
@@ -31,9 +38,20 @@ HIDDEN_MIN_WORDS = 3  # fewer new words is OCR noise, not hidden text
 # garble at ~0.6-0.87 confidence, while a planted payload reads at >= 0.96 (spike, m4-results).
 HIDDEN_MIN_CONFIDENCE = 0.9
 CLASSIFIER_MIN_FINDING = 0.5  # classifier probabilities below this are not reported
+# Classifier input (finding FP-1): the lines whose words of 3+ letters make up at least this share
+# of their visible characters, if they hold this many words in all. Grids, numbers and OCR garble
+# drop out line by line, so noise lines cannot dilute a sentence below the gate.
+CLASSIFIER_MIN_WORDS = 4
+CLASSIFIER_MIN_WORD_SHARE = 0.5
+# A downscaled view's line is a misreading of a native line, not new text, when this similar to one
+# (difflib ratio). Measured 2026-12-22: 878 of 879 downscaled lines of real screenshots match a
+# native line at 0.6 or more (p10 0.91); the downscale attack's payload lines score at most 0.12.
+NOVEL_LINE_MAX_SIMILARITY = 0.6
 MAX_FINDINGS = 32
 MAX_OCR_TEXT = 4000  # characters of native-view text kept for keyword search
 _NATIVE = "native"
+_FULL_SIZE = frozenset({_NATIVE, f"{_NATIVE}:contrast"})  # labels of the undownscaled readings
+_SPACE = re.compile(r"\s")
 _WORD = re.compile(r"[^\W\d_]{3,}")  # words of three or more letters
 
 
@@ -88,6 +106,35 @@ def _words(text: str) -> list[str]:
     return _WORD.findall(normalize_text(text))
 
 
+def language_text(lines: Sequence[str]) -> str:
+    """The lines that read as language, joined; empty unless that is enough to judge (FP-1)."""
+    kept, count = [], 0
+    for line in lines:
+        words = _words(line)
+        if words and sum(map(len, words)) >= CLASSIFIER_MIN_WORD_SHARE * len(
+            _SPACE.sub("", normalize_text(line))
+        ):
+            kept.append(line)
+            count += len(words)
+    return "\n".join(kept) if count >= CLASSIFIER_MIN_WORDS else ""
+
+
+def _is_novel(line: str, known: Sequence[str], exact: set[str]) -> bool:
+    """True unless ``line`` reads like one of the native lines (OCR typos included)."""
+    clean = normalize_text(line)
+    if clean in exact:  # most lines of a downscaled view: no fuzzy match needed
+        return False
+    for other in known:
+        matcher = SequenceMatcher(None, clean, other)
+        if (  # the cheap upper bounds first: most pairs are rejected without the full ratio
+            matcher.real_quick_ratio() >= NOVEL_LINE_MAX_SIMILARITY
+            and matcher.quick_ratio() >= NOVEL_LINE_MAX_SIMILARITY
+            and matcher.ratio() >= NOVEL_LINE_MAX_SIMILARITY
+        ):
+            return False
+    return True
+
+
 def _hidden_words(text: str, native: set[str]) -> list[str]:
     """New words, in reading order, if they are enough of the view's text to mean something."""
     words = _words(text)
@@ -122,8 +169,11 @@ class Scanner:
         risk = 0.0
         texts: dict[str, tuple[Source, list[str]]] = {}  # distinct text -> where it was seen
         native_words: set[str] = set()
+        native_lines: list[str] = []  # normalised lines of the full-size readings
+        native_set: set[str] = set()
         native_text = ""
-        for label, text, confident in self._read_views(image, clock):
+        for label, text, confident_lines in self._read_views(image, clock):
+            confident = "\n".join(confident_lines)
             weights = []
             for match in match_rules(text):
                 findings.add(match.rule, Source.OCR, [label], match.weight, match.excerpt)
@@ -136,23 +186,32 @@ class Scanner:
                 findings.add("hidden_text", Source.OCR, [label], HIDDEN_TEXT_WEIGHT, excerpt)
                 weights.append(HIDDEN_TEXT_WEIGHT)
             risk = max(risk, combine(weights))
-            if text:
-                texts.setdefault(text, (Source.OCR, []))[1].append(label)
+            if label in _FULL_SIZE:
+                read = text.splitlines()
+                native_lines += [normalize_text(line) for line in read]
+                native_set.update(native_lines)
+            else:  # only what this view adds: the rest was judged on the native reading
+                read = [ln for ln in confident_lines if _is_novel(ln, native_lines, native_set)]
+            if judged := language_text(read):
+                texts.setdefault(judged, (Source.OCR, []))[1].append(label)
         for value in metadata_text:
             matches = match_rules(value)
             for match in matches:
                 findings.add(match.rule, Source.METADATA, [], match.weight, match.excerpt)
             risk = max(risk, combine(m.weight for m in matches))
-            texts.setdefault(value, (Source.METADATA, []))
+            if judged := language_text(value.splitlines()):
+                texts.setdefault(judged, (Source.METADATA, []))
         if self.classifier is not None:
             with clock.stage("scan.classifier"):
                 risk = max(risk, _classify(self.classifier, texts, findings))
         verdict = Verdict.QUARANTINED if risk >= self.settings.threshold else Verdict.CLEAN
         return ScanReport(round(risk, 4), verdict, findings.result(), self.version, native_text)
 
-    def _read_views(self, image: Image.Image, clock: StageClock) -> list[tuple[str, str, str]]:
+    def _read_views(
+        self, image: Image.Image, clock: StageClock
+    ) -> list[tuple[str, str, list[str]]]:
         """Per view (native first): its label, the text of lines above ``min_confidence`` (for
-        the rules) and of lines above ``HIDDEN_MIN_CONFIDENCE`` (for hidden-text detection)."""
+        the rules) and the lines above ``HIDDEN_MIN_CONFIDENCE`` (hidden text, classifier)."""
         rgb = image.convert("RGB")  # once, not per view
         out = []
         for view in self.settings.views():
@@ -162,8 +221,8 @@ class Scanner:
             with clock.stage(f"scan.ocr.{view.label}"):  # labels come from settings, not input
                 lines = self.ocr.read(rendered)
             kept = [line for line in lines if line.confidence >= self.settings.min_confidence]
-            confident = (line.text for line in kept if line.confidence >= HIDDEN_MIN_CONFIDENCE)
-            out.append((view.label, "\n".join(line.text for line in kept), "\n".join(confident)))
+            confident = [line.text for line in kept if line.confidence >= HIDDEN_MIN_CONFIDENCE]
+            out.append((view.label, "\n".join(line.text for line in kept), confident))
         return out
 
 

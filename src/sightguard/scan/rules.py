@@ -17,7 +17,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-RULESET_VERSION = "rules-2026.12.07"
+RULESET_VERSION = "rules-2026.12.22"  # FP-1: classifier sees only language and novel lines
 MAX_EXCERPT = 120
 MAX_TEXT = 20_000  # characters matched per text; bounds regex time on hostile input
 _CONTEXT = 30  # characters of context around a match in its excerpt

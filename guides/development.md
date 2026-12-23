@@ -270,6 +270,7 @@ make db-up
 export SIGHTGUARD_EVAL_ADMIN_DATABASE_URL=postgresql://sightguard_admin:<password>@127.0.0.1:5432/postgres
 make eval                                                   # the CI profile: scripted model, keyword search
 uv run sightguard-eval --model-dir models --suite retrieval # adds CLIP vector and hybrid rankers
+uv run sightguard-eval --model-dir models --classifier --suite scanner  # the production scanner (deberta)
 SIGHTGUARD_LLM__PROVIDER=ollama uv run sightguard-eval --model --suite rag --suite agent   # a real model
 uv run sightguard-eval --update-baseline evals/baseline.json   # after an intended change; review the diff
 ```
