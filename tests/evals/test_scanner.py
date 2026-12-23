@@ -17,6 +17,15 @@ def test_dataset_crosses_every_attack_class_with_every_payload() -> None:
     assert kinds["benign"] >= 20
     assert len({c.id for c in cases}) == len(cases)
     assert all(c.malicious == (c.kind != "benign") for c in cases)
+    assert kinds["paraphrase"] == len(suite.PAYLOADS)  # FP-1: what the classifier is for
+    assert {f"benign/{name}" for name in suite.SCREENSHOTS} <= {c.id for c in cases}
+
+
+def test_screenshot_cards_are_clean_with_the_rules() -> None:
+    """Screenshot-like text carries no injection: the rules alone must not flag it (FP-1)."""
+    cases = [c for c in suite.dataset() if c.id.removeprefix("benign/") in suite.SCREENSHOTS]
+    result = suite.run(build_scanner(ScanSettings()), cases)
+    assert result.metrics["false_positive_rate"].value == 0.0
 
 
 def test_small_real_run() -> None:
