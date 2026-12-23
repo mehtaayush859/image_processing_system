@@ -79,7 +79,8 @@ def preprocess(image: Image.Image) -> NDArray[np.float32]:
     left, top = (size[0] - INPUT_SIDE) // 2, (size[1] - INPUT_SIDE) // 2
     cropped = resized.crop((left, top, left + INPUT_SIDE, top + INPUT_SIDE))
     pixels = (np.asarray(cropped, dtype=np.float32) / 255.0 - MEAN) / STD
-    return pixels.transpose(2, 0, 1)[np.newaxis]
+    # Already float32 (all operands are); the cast states it for mypy, whose numpy stubs widen it.
+    return pixels.astype(np.float32, copy=False).transpose(2, 0, 1)[np.newaxis]
 
 
 class ClipImageEmbedder:
