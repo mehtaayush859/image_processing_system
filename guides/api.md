@@ -40,6 +40,7 @@ Asset routes exist only in storage mode. Another owner's asset is indistinguisha
 | `GET /v1/assets/{id}` | `assets:read` | Asset metadata |
 | `GET /v1/assets/{id}/content` | `assets:read` | The metadata-free PNG, as an attachment with `nosniff`; 409 unless `ready` |
 | `GET /v1/assets/{id}/scan` | `assets:read` | Injection scan report: risk score, verdict, findings (excerpts are untrusted text); 409 until scanned |
+| `POST /v1/assets/{id}/review` | `assets:write` | Ask the operator to review a quarantine; one open request per asset (repeats return it), 409 unless `quarantined`. The scan report's `review_requested_at` shows it until the rescan |
 | `DELETE /v1/assets/{id}` | `assets:write` | 204 |
 | `POST /v1/search` (JSON) | `search` | `query` (1-200 chars) or `similar_to` (asset ID); `limit` 1-50, `created_after`/`created_before` (with timezone), `max_risk`. Ready assets, best first, with RRF `score`, `vector_rank`, `keyword_rank` and the `rankers` that ran; 409 if `similar_to` has no embedding |
 | `POST /v1/ask` (JSON) | `ask` | `question` (1-500 chars). Returns `answer` (plain text), `grounded`, `citations` (asset IDs the answer cites), `sources` (images given to the model) and `rankers`; 503 `unavailable` without a model, `busy` at the concurrency cap |

@@ -150,6 +150,13 @@ def raise_rollback(conn: psycopg.Connection) -> None:
         "UPDATE agent_runs SET owner_id = owner_id",
         "UPDATE agent_runs SET created_at = now()",
         "DELETE FROM agent_runs",
+        # M14: only the operator queues rescans; only the worker replaces reports.
+        "INSERT INTO ingest_jobs (asset_id, kind) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'rescan')",
+        "SELECT replace_scan_report('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV', "
+        "0, 'clean', '[]', 'x')",
+        "SELECT * FROM scan_report_history",
+        "DELETE FROM review_requests",
+        "UPDATE review_requests SET requested_at = now()",
     ],
 )
 def test_app_role_is_least_privilege(app_db: Database, statement: str) -> None:

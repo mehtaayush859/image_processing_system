@@ -25,6 +25,7 @@ from sightguard.sandbox import Sandbox
 from sightguard.service import ImageService
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
+from tests import preparers
 from tests.accounts.fakes import RecordingMailer
 from tests.agent.test_loop import calls, script
 from tests.api.conftest import TEST_LIMITS
@@ -101,7 +102,12 @@ class Browser:
         )
         assert resp.status_code == 202, resp.text
         worker = IngestWorker(
-            worker_db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), clean
+            worker_db,
+            AssetBlobs.local(blob_dir),
+            Sandbox(TEST_LIMITS),
+            IngestSettings(),
+            clean,
+            threshold=preparers.THRESHOLD,
         )
         while worker.run_once():
             pass

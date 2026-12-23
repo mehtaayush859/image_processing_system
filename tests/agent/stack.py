@@ -21,6 +21,7 @@ from sightguard.service import ImageService
 from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import OwnerRepository
+from tests import preparers
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS
 from tests.conftest import PgUrls
 from tests.preparers import clean
@@ -83,6 +84,7 @@ class Library:
             Sandbox(TEST_LIMITS),
             IngestSettings(),
             preparer,
+            threshold=preparers.THRESHOLD,
         )
         while worker.run_once():
             pass

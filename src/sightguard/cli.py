@@ -11,12 +11,14 @@
     sightguard access list | invite EMAIL [--no-email] | revoke EMAIL   # invite-only sign-up
     sightguard users list | disable EMAIL | enable EMAIL | delete EMAIL --yes
     sightguard assets remove ASSET_ID                                   # moderation takedown
+    sightguard assets rescan ASSET_ID | --quarantined                   # re-check quarantines
+    sightguard reviews list                                             # owners' review requests
 
 The API key is read from SIGHTGUARD_API_KEY, never from arguments (which leak into shell history
 and process listings). Database commands use SIGHTGUARD_ADMIN_DATABASE_URL: the admin role owns
 the schema and is the only one allowed to create or revoke keys; the servers never get it.
-The operator commands (access, users, assets) use it too; those that delete images also need
-SIGHTGUARD_BLOB_DIR, and ``access invite`` emails the invitee with the API's mail settings.
+The operator commands (access, users, assets, reviews) use it too; those that delete images also
+need SIGHTGUARD_BLOB_DIR, and ``access invite`` emails the invitee with the API's mail settings.
 """
 
 from __future__ import annotations
@@ -134,6 +136,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     db.add_parser("migrate", help="apply pending schema migrations")
 
+    _operator_commands(sub)
+    return parser
+
+
+def _operator_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """The admin-role commands: access, users, assets and reviews."""
     access = sub.add_parser("access", help="invite-only sign-up (admin)").add_subparsers(
         dest="action", required=True
     )
@@ -165,7 +173,15 @@ def _parser() -> argparse.ArgumentParser:
     assets.add_parser("remove", help="take one image down, whoever owns it").add_argument(
         "asset_id"
     )
-    return parser
+    rescan = assets.add_parser("rescan", help="scan quarantined images again; release if clean")
+    which = rescan.add_mutually_exclusive_group(required=True)
+    which.add_argument("asset_id", nargs="?", help="one quarantined image")
+    which.add_argument("--quarantined", action="store_true", help="every quarantined image")
+
+    reviews = sub.add_parser("reviews", help="owners' quarantine review requests (admin)")
+    reviews.add_subparsers(dest="action", required=True).add_parser(
+        "list", help="open requests, oldest first"
+    )
 
 
 def rpc_error_code(err: grpc.RpcError) -> str:
@@ -437,6 +453,33 @@ def _assets_remove(args: argparse.Namespace) -> int:
     return 0
 
 
+def _assets_rescan(args: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        if args.quarantined:
+            queued = admin.rescan_quarantined(conn)
+        else:
+            admin.rescan_asset(conn, args.asset_id)
+            queued = [args.asset_id]
+    if not queued:
+        print("no quarantined images to rescan")
+    for asset_id in queued:
+        print(f"queued a rescan of {asset_id}")
+    return 0
+
+
+def _reviews_list(_: argparse.Namespace) -> int:
+    with _admin_connect() as conn:
+        reviews = admin.list_reviews(conn)
+    if not reviews:
+        print("no open review requests")
+    for review in reviews:
+        print(
+            f"{_when(review.requested_at)}  {review.asset_id}  owner {review.owner_id}  "
+            f"risk {review.risk_score:.2f}  {review.scanner_version}"
+        )
+    return 0
+
+
 def _db_migrate() -> int:
     with _admin_connect() as conn:
         try:
@@ -464,6 +507,8 @@ def main(argv: list[str] | None = None) -> int:
         ("users", "enable"): partial(_users_set_disabled, disabled=False),
         ("users", "delete"): _users_delete,
         ("assets", "remove"): _assets_remove,
+        ("assets", "rescan"): _assets_rescan,
+        ("reviews", "list"): _reviews_list,
     }
     try:
         return handlers[args.command, getattr(args, "action", None)](args)

@@ -48,6 +48,7 @@ from sightguard.storage.repositories import (
     OwnerRepository,
     ScanReportRepository,
 )
+from sightguard.storage.reviews import ReviewRepository
 from sightguard.telemetry.context import request_scope
 from sightguard.telemetry.tracing import span
 from tests import preparers
@@ -111,7 +112,9 @@ def make_worker(
     preparer: Preparer = preparers.clean,
     sandbox: Sandbox | None = None,
 ) -> IngestWorker:
-    return IngestWorker(db, blobs, sandbox or Sandbox(LIMITS), settings, preparer)
+    return IngestWorker(
+        db, blobs, sandbox or Sandbox(LIMITS), settings, preparer, threshold=preparers.THRESHOLD
+    )
 
 
 def submit(app_db: Database, blobs: AssetBlobs, owner: str, data: bytes | None = None) -> str:
@@ -455,6 +458,234 @@ def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> No
         )
 
 
+# --- rescan (M14) ---------------------------------------------------------------------------
+
+
+def quarantined(
+    app_db: Database,
+    worker_db: Database,
+    blobs: AssetBlobs,
+    owner: str,
+    preparer: Preparer = preparers.suspicious,
+) -> str:
+    asset_id = submit(app_db, blobs, owner, text_png((0, 120, 0), "roadmap"))
+    assert make_worker(worker_db, blobs, preparer=preparer).run_once()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "quarantined"
+    return asset_id
+
+
+def queue_rescan(admin: psycopg.Connection, asset_id: str) -> bool:
+    with admin.transaction():
+        return JobRepository(admin).queue_rescan(asset_id)
+
+
+def rescan_audits(admin: psycopg.Connection, asset_id: str) -> list[str]:
+    rows = admin.execute(
+        "SELECT outcome FROM audit_events WHERE action = 'asset.rescan' AND asset_id = %s "
+        "AND transport = 'worker' ORDER BY ts, id",
+        (asset_id,),
+    ).fetchall()
+    return [outcome for (outcome,) in rows]
+
+
+def history(admin: psycopg.Connection, asset_id: str) -> list[tuple[object, ...]]:
+    return admin.execute(
+        "SELECT verdict, risk_score, scanner_version FROM scan_report_history "
+        "WHERE asset_id = %s ORDER BY id",
+        (asset_id,),
+    ).fetchall()
+
+
+def request_review(app_db: Database, owner: str, asset_id: str) -> None:
+    with app_db.transaction() as conn:
+        assert ReviewRepository(conn).request(owner, asset_id) is not None
+
+
+def test_a_clean_rescan_releases_indexes_and_keeps_the_old_report(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    stored = blobs.stored.get(asset_id)
+    request_review(app_db, owner, asset_id)
+    assert queue_rescan(admin, asset_id)
+    assert make_worker(worker_db, blobs).run_once()
+
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason, record.width) == ("ready", None, 40)
+    with app_db.transaction() as conn:
+        report = ScanReportRepository(conn).get(owner, asset_id)
+        assert ReviewRepository(conn).requested_at(owner, asset_id) is None  # answered
+    assert report is not None
+    assert (report.verdict, report.findings) == (Verdict.CLEAN, ())
+    assert history(admin, asset_id) == [("quarantined", 0.9, preparers.VERSION)]
+    assert index_row(admin, asset_id) is not None  # searchable now
+    assert blobs.stored.get(asset_id) == stored  # the same PNG: not rewritten
+    assert job_row(admin, asset_id) == ("done", 1, None, False)
+    assert rescan_audits(admin, asset_id) == ["released"]
+    assert ingest_audits(admin, asset_id) == ["quarantined"]
+
+
+def test_a_rescan_that_still_finds_injection_keeps_it_quarantined(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    assert queue_rescan(admin, asset_id)
+    assert make_worker(worker_db, blobs, preparer=preparers.suspicious).run_once()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("quarantined", INJECTION_SUSPECTED)
+    assert len(history(admin, asset_id)) == 1
+    assert index_row(admin, asset_id) is None
+    assert rescan_audits(admin, asset_id) == ["quarantined"]
+
+
+def test_metadata_findings_carry_over_because_the_upload_is_gone(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner, preparers.suspicious_metadata)
+    assert queue_rescan(admin, asset_id)
+    assert make_worker(worker_db, blobs).run_once()  # the pixels alone are clean
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "quarantined"
+    with app_db.transaction() as conn:
+        report = ScanReportRepository(conn).get(owner, asset_id)
+    assert report is not None
+    assert (report.verdict, report.risk_score) == (Verdict.QUARANTINED, 0.6)
+    assert report.findings == (preparers.IN_METADATA,)
+    assert index_row(admin, asset_id) is None
+
+
+def test_a_failed_rescan_never_rejects_or_deletes_the_asset(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    assert queue_rescan(admin, asset_id)
+    settings = IngestSettings(poll_seconds=0.05, retry_base_seconds=0.0, max_attempts=2)
+    worker = make_worker(worker_db, blobs, settings, preparer=unavailable)
+    while worker.run_once():
+        pass
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert (record.status, record.status_reason) == ("quarantined", INJECTION_SUSPECTED)
+    assert blobs.stored.get(asset_id)  # the only copy survives
+    assert job_row(admin, asset_id) == ("failed", 2, "unavailable", False)
+    assert rescan_audits(admin, asset_id) == [PROCESSING_FAILED]
+    assert history(admin, asset_id) == []  # the report was not replaced
+    assert queue_rescan(admin, asset_id)  # a failed rescan can be queued again
+
+
+def test_a_rescan_that_crashes_every_time_is_reaped_without_losing_the_asset(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    assert queue_rescan(admin, asset_id)
+    with worker_db.transaction() as conn:
+        crashed = JobRepository(conn).claim(lease_seconds=60, max_attempts=1)
+    assert crashed == Job(asset_id, owner, 1, kind="rescan")
+    expire_lease(admin, asset_id)
+    settings = IngestSettings(poll_seconds=0.05, retry_base_seconds=0.0, max_attempts=1)
+    assert not make_worker(worker_db, blobs, settings).run_once()  # reaped, nothing to claim
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "quarantined"
+    assert blobs.stored.get(asset_id)
+    assert job_row(admin, asset_id) == ("failed", 1, "lease_expired", False)
+    assert rescan_audits(admin, asset_id) == [PROCESSING_FAILED]
+
+
+def test_only_a_quarantined_asset_with_a_finished_job_is_queued(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    held = quarantined(app_db, worker_db, blobs, owner)
+    ready = submit(app_db, blobs, owner)
+    assert make_worker(worker_db, blobs).run_once()
+    waiting = submit(app_db, blobs, owner)  # still queued for ingest
+    assert not queue_rescan(admin, ready)
+    assert not queue_rescan(admin, waiting)
+    assert not queue_rescan(admin, new_ulid())
+    with admin.transaction():
+        queued = [asset_id for asset_id, _ in JobRepository(admin).queue_all_rescans()]
+    assert held in queued
+    assert not {ready, waiting} & set(queued)
+    assert not queue_rescan(admin, held)  # already queued: left alone
+    assert job_row(admin, waiting) == ("queued", 0, None, False)
+
+
+def test_a_deleted_asset_during_its_rescan_leaves_nothing_behind(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    assert queue_rescan(admin, asset_id)
+    with worker_db.transaction() as conn:
+        job = JobRepository(conn).claim(lease_seconds=60, max_attempts=3)
+    assert job is not None
+    with app_db.transaction() as conn:
+        assert AssetRepository(conn).delete(owner, asset_id)
+    outcome, _ = make_worker(worker_db, blobs)._rescan(job)
+    assert outcome == "lost"
+    with pytest.raises(SightGuardError):
+        blobs.stored.get(asset_id)
+
+
+def test_a_rescan_rolls_back_if_the_report_is_missing(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    assert queue_rescan(admin, asset_id)
+    admin.execute("DELETE FROM scan_reports WHERE asset_id = %s", (asset_id,))  # broken invariant
+    with pytest.raises(SightGuardError) as caught:
+        make_worker(worker_db, blobs).run_once()
+    assert caught.value.code is ErrorCode.INTERNAL
+    assert job_row(admin, asset_id) == ("running", 1, None, False)  # left for the lease/reaper
+    assert rescan_audits(admin, asset_id) == []
+
+
+def test_a_clean_rescan_rolls_back_if_the_asset_left_quarantine(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    assert queue_rescan(admin, asset_id)
+    admin.execute(
+        "UPDATE assets SET status = 'rejected', status_reason = 'x' WHERE id = %s", (asset_id,)
+    )
+    with pytest.raises(SightGuardError) as caught:
+        make_worker(worker_db, blobs).run_once()
+    assert caught.value.code is ErrorCode.CONFLICT
+    assert history(admin, asset_id) == []  # the report replacement was rolled back too
+    assert index_row(admin, asset_id) is None
+
+
+def test_a_report_is_replaced_only_during_a_running_rescan(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = quarantined(app_db, worker_db, blobs, owner)  # quarantined, but no rescan queued
+    report = preparers.clean(unique_png(), LIMITS).report
+    with pytest.raises(errors.InsufficientPrivilege), worker_db.transaction() as conn:
+        ScanReportRepository(conn).replace(owner, asset_id, report)
+    assert queue_rescan(admin, asset_id)  # queued is not enough either: it must be claimed
+    with pytest.raises(errors.InsufficientPrivilege), worker_db.transaction() as conn:
+        ScanReportRepository(conn).replace(owner, asset_id, report)
+    assert history(admin, asset_id) == []
+
+
+def test_replacing_a_report_needs_one_to_replace(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    asset_id = submit(app_db, blobs, owner)  # not scanned yet
+    admin.execute(
+        "UPDATE ingest_jobs SET kind = 'rescan', state = 'running', "
+        "locked_until = now() + interval '1 minute' WHERE asset_id = %s",
+        (asset_id,),
+    )
+    report = preparers.suspicious(unique_png(), LIMITS).report
+    with pytest.raises(errors.NoDataFound), worker_db.transaction() as conn:
+        ScanReportRepository(conn).replace(owner, asset_id, report)
+
+
 # --- least privilege ------------------------------------------------------------------------
 
 
@@ -472,8 +703,13 @@ def test_worker_settings_refuse_a_lease_shorter_than_a_job(tmp_path: Path) -> No
         "DELETE FROM ingest_jobs",
         "INSERT INTO owners (id, name) VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV', 'evil')",
         "CREATE TABLE sneaky (id int)",
-        "UPDATE scan_reports SET verdict = 'clean'",  # reports are write-once
+        "UPDATE scan_reports SET verdict = 'clean'",  # replaced only via replace_scan_report
         "DELETE FROM scan_reports",
+        "SELECT * FROM scan_report_history",  # history: written by the function only
+        "DELETE FROM scan_report_history",
+        "UPDATE ingest_jobs SET kind = 'rescan'",  # only the operator queues rescans
+        "INSERT INTO review_requests (asset_id, owner_id) VALUES "
+        "('01ARZ3NDEKTSV4RRFFQ69G5FAV', '01ARZ3NDEKTSV4RRFFQ69G5FAV')",
         "SELECT * FROM search_index",  # write-only: the worker never reads vectors back
         "UPDATE search_index SET ocr_text = ''",
         "DELETE FROM search_index",

@@ -45,6 +45,7 @@ from sightguard.api.rest.schemas import (
     AssetPageOut,
     ErrorOut,
     FindingOut,
+    ReviewOut,
     ScanReportOut,
     SearchHitOut,
     SearchIn,
@@ -226,7 +227,16 @@ def _asset_routes(v1: APIRouter) -> None:
             ],
             scanner_version=report.scanner_version,
             created_at=report.created_at,
+            review_requested_at=report.review_requested_at,
         )
+
+    @v1.post("/assets/{asset_id}/review", response_model=ReviewOut, tags=["assets"])
+    def request_asset_review(request: Request, principal: AssetWriter, asset_id: str) -> ReviewOut:
+        """Ask the operator to review a quarantined asset, e.g. a screenshot flagged in error.
+        Asking again returns the open request. 409 `conflict` unless the asset is quarantined.
+        The operator rescans it; a clean result makes it ready."""
+        requested_at = _assets(request).request_review(_caller(request, principal), asset_id)
+        return ReviewOut(asset_id=asset_id, requested_at=requested_at)
 
     @v1.delete("/assets/{asset_id}", status_code=204, response_class=Response, tags=["assets"])
     def delete_asset(request: Request, principal: AssetWriter, asset_id: str) -> Response:

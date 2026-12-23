@@ -43,6 +43,7 @@ def run_retention(db: Database, tmp_path: Path, **settings: object) -> None:
         Sandbox(Limits()),
         IngestSettings(**settings),  # type: ignore[arg-type]
         preparers.clean,
+        threshold=preparers.THRESHOLD,
     )
     worker.run_once()
 

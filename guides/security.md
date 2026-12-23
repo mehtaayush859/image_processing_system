@@ -43,7 +43,13 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
   rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. A
   contrast-equalised view (CLAHE) reads faint text on flat backgrounds; text that differs from its background only
-  in hue, not brightness, is still missed. Quarantined assets have no release flow yet.
+  in hue, not brightness, is still missed.
+- Quarantine review (M14): an owner can request a review (one open request per image, no free text); only the
+  operator can queue a rescan (`sightguard assets rescan ID | --quarantined`). The worker scans the stored PNG in the
+  sandbox again and releases the image only if it is clean. The upload's metadata is gone by then, so the old
+  report's metadata findings are carried over and still count. A failed rescan leaves the image quarantined. The old
+  report goes to `scan_report_history` through a `SECURITY DEFINER` function that works only while a rescan job runs
+  for that asset, so the worker still cannot update or delete reports, and only the admin role can set a job's kind.
 - The classifier only scores text that reads as language: the full-size readings, plus the lines a downscaled view
   reveals that the full-size view does not contain. Out of distribution (letter grids, OCR garble, short UI labels)
   it gave near-certain injection scores and quarantined real dashboard screenshots (finding FP-1, December 2026).

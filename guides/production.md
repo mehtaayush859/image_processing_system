@@ -96,6 +96,10 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   provider's quota) and `MAX_KEYS_PER_USER`, and watch `auth.link`, `auth.access_request` and `auth.signup` audit
   volume. `sightguard users disable EMAIL` blocks an account and ends its sessions and keys; `users delete EMAIL
   --yes` erases it; `assets remove ASSET_ID` takes one image down.
+- Quarantine review: `sightguard reviews list` shows owners' open review requests (oldest first, with the risk
+  score and scanner version). `assets rescan ASSET_ID` scans one quarantined image again; after a scanner fix,
+  `assets rescan --quarantined` queues all of them. Watch the `asset.rescan` audit outcomes (`released`,
+  `quarantined`, or an error code). A clean rescan releases the image. Nothing else does.
 - Emails are personal data: they are stored in `users` and `login_tokens`, never logged. Run at least one worker:
   every hour (`SIGHTGUARD_INGEST__PURGE_INTERVAL_SECONDS`) it deletes expired `login_tokens` and `sessions`,
   access requests older than `SIGHTGUARD_INGEST__ACCESS_REQUEST_DAYS` (30), and audit events older than
@@ -124,5 +128,5 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   agent sessions that stop on budgets or loops (`agent_run` `stop`). Logs never contain
   questions, answers or image text; keep it that way in any log pipeline.
 - Keep CI gating on tests, pip-audit, gitleaks, Semgrep and Trivy, and rebuild images for OS security updates.
-- Known gaps: no quarantine release flow, no re-scan or index backfill for older assets, no automatic expiry of
+- Known gaps: no re-scan or index backfill for older ready assets (only quarantined ones can be rescanned), no automatic expiry of
   inactive accounts or their images (users delete them; operators use `users delete`).

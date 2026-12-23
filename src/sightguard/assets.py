@@ -18,6 +18,7 @@ import ipaddress
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 
 import psycopg
 
@@ -37,6 +38,7 @@ from sightguard.storage.repositories import (
     ScanReportRepository,
     StoredScanReport,
 )
+from sightguard.storage.reviews import ReviewRepository
 
 MAX_PAGE_SIZE = 100
 READY = "ready"
@@ -177,6 +179,25 @@ class AssetService:
             if report is None:
                 raise SightGuardError(ErrorCode.NOT_READY, f"asset is {record.status}, not scanned")
             return report
+
+    def request_review(self, caller: Caller, asset_id: str) -> datetime:
+        """The owner asks the operator to look at a quarantine (M14); returns when they asked.
+
+        One open request per asset, so asking again changes nothing. No free text: the operator
+        sees the asset ID and its scan report. 409 ``conflict`` unless the asset is quarantined.
+        """
+        owner = caller.principal.require_owner(Scope.ASSETS_WRITE)
+        with self.audited(caller, "asset.review_request", owner, audit_id(asset_id)) as conn:
+            record = _found(
+                AssetRepository(conn).get(owner, asset_id) if is_ulid(asset_id) else None
+            )
+            requested_at = ReviewRepository(conn).request(owner, asset_id)
+            if requested_at is None:
+                raise SightGuardError(
+                    ErrorCode.CONFLICT,
+                    f"asset is {record.status}; only a quarantined asset can be reviewed",
+                )
+            return requested_at
 
     def page(self, caller: Caller, limit: int, cursor: str | None) -> AssetPage:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)

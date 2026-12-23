@@ -33,6 +33,7 @@ from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.migrate import MigrationError
 from sightguard.storage.repositories import KeyRepository, OwnerRepository
+from tests import preparers
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS, operations
 from tests.conftest import PgUrls
 from tests.images import decode, disallowed_formats, marker_png, unique_png
@@ -100,7 +101,12 @@ def worker(pg: PgUrls, blob_dir: Path) -> Iterator[IngestWorker]:
     db = Database(pg.worker, pool_size=2)
     db.open()
     yield IngestWorker(
-        db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), clean
+        db,
+        AssetBlobs.local(blob_dir),
+        Sandbox(TEST_LIMITS),
+        IngestSettings(),
+        clean,
+        threshold=preparers.THRESHOLD,
     )
     db.close()
 
@@ -280,6 +286,7 @@ def test_reupload_retries_an_image_that_failed_processing(
             Sandbox(TEST_LIMITS),
             IngestSettings(max_attempts=1),
             too_slow,
+            threshold=preparers.THRESHOLD,
         )
         drain(failing)
     finally:
@@ -324,7 +331,12 @@ def test_quarantined_asset_is_never_served_but_its_report_is(
     try:
         drain(
             IngestWorker(
-                db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), suspicious
+                db,
+                AssetBlobs.local(blob_dir),
+                Sandbox(TEST_LIMITS),
+                IngestSettings(),
+                suspicious,
+                threshold=preparers.THRESHOLD,
             )
         )
     finally:
@@ -344,6 +356,73 @@ def test_quarantined_asset_is_never_served_but_its_report_is(
             "excerpt": SUSPICIOUS.excerpt,
         }
     ]
+
+
+# --- M14: review requests -------------------------------------------------------------------
+
+
+def quarantine(client: TestClient, pg: PgUrls, blob_dir: Path, tenant: Tenant) -> str:
+    asset_id = str(upload(client, tenant.rw)["id"])
+    db = Database(pg.worker, pool_size=1)
+    db.open()
+    try:
+        settings = IngestSettings()
+        drain(
+            IngestWorker(
+                db,
+                AssetBlobs.local(blob_dir),
+                Sandbox(TEST_LIMITS),
+                settings,
+                suspicious,
+                threshold=preparers.THRESHOLD,
+            )
+        )
+    finally:
+        db.close()
+    return asset_id
+
+
+def test_owner_can_request_a_review_of_a_quarantine_once(
+    client: TestClient, pg: PgUrls, blob_dir: Path, alice: Tenant
+) -> None:
+    asset_id = quarantine(client, pg, blob_dir, alice)
+    report = client.get(f"/v1/assets/{asset_id}/scan", headers=bearer(alice.ro)).json()
+    assert report["review_requested_at"] is None
+
+    first = client.post(f"/v1/assets/{asset_id}/review", headers=bearer(alice.rw))
+    assert first.status_code == 200, first.text
+    assert first.json()["asset_id"] == asset_id
+    again = client.post(f"/v1/assets/{asset_id}/review", headers=bearer(alice.rw))
+    assert again.json() == first.json()  # one open request per asset
+    report = client.get(f"/v1/assets/{asset_id}/scan", headers=bearer(alice.ro)).json()
+    assert report["review_requested_at"] == first.json()["requested_at"]
+    outcomes = [o for a, o, _ in audit_rows(pg, alice.owner_id) if a == "asset.review_request"]
+    assert outcomes == ["ok", "ok"]
+
+
+def test_only_a_quarantined_asset_can_be_reviewed(
+    client: TestClient, worker: IngestWorker, alice: Tenant, pg: PgUrls
+) -> None:
+    asset_id = str(upload(client, alice.rw)["id"])
+    resp = client.post(f"/v1/assets/{asset_id}/review", headers=bearer(alice.rw))
+    assert (resp.status_code, resp.json()["error"]["code"]) == (409, "conflict")  # received
+    drain(worker)
+    resp = client.post(f"/v1/assets/{asset_id}/review", headers=bearer(alice.rw))
+    assert (resp.status_code, resp.json()["error"]["code"]) == (409, "conflict")  # ready
+    outcomes = [o for a, o, _ in audit_rows(pg, alice.owner_id) if a == "asset.review_request"]
+    assert outcomes == ["conflict", "conflict"]
+
+
+def test_reviews_are_owner_scoped_and_need_write_scope(
+    client: TestClient, pg: PgUrls, blob_dir: Path, alice: Tenant, bob: Tenant
+) -> None:
+    asset_id = quarantine(client, pg, blob_dir, alice)
+    resp = client.post(f"/v1/assets/{asset_id}/review", headers=bearer(bob.rw))
+    assert (resp.status_code, resp.json()["error"]["code"]) == (404, "not_found")
+    assert client.post(f"/v1/assets/{asset_id}/review", headers=bearer(alice.ro)).status_code == 403
+    assert client.post("/v1/assets/not-a-ulid/review", headers=bearer(alice.rw)).status_code == 404
+    report = client.get(f"/v1/assets/{asset_id}/scan", headers=bearer(alice.ro)).json()
+    assert report["review_requested_at"] is None
 
 
 # --- AB7: tenant isolation ------------------------------------------------------------------
