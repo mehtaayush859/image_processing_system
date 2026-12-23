@@ -45,15 +45,19 @@ export function mockApi(routes: Record<string, Handler | Response>) {
     ...routes,
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // A multipart body is recorded as is: Node's Request rejects jsdom's FormData (jsdom 31.3).
+    const form = init?.body instanceof FormData ? init.body : null;
     const request =
       input instanceof Request
         ? input
-        : new Request(new URL(String(input), "http://localhost:3000"), init);
+        : new Request(
+            new URL(String(input), "http://localhost:3000"),
+            form ? { ...init, body: null } : init,
+          );
     const url = new URL(request.url);
-    let body: unknown = null;
+    let body: unknown = form;
     const type = request.headers.get("content-type") ?? "";
-    if (init?.body instanceof FormData) body = init.body;
-    else if (type.includes("application/json")) body = await request.clone().json();
+    if (!form && type.includes("application/json")) body = await request.clone().json();
     const recorded: Recorded = {
       method: request.method,
       path: url.pathname,
