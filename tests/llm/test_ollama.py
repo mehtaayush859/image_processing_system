@@ -152,6 +152,30 @@ def test_allowed_base_urls(url: str) -> None:
     assert LlmSettings(provider="ollama", base_url=url).base_url == url
 
 
+def test_plaintext_reaches_only_a_listed_internal_host() -> None:
+    """M15: the production API reaches Ollama as ``http://ollama:11434`` on an internal network."""
+    allowed = LlmSettings(
+        provider="ollama", base_url="http://ollama:11434", plaintext_hosts=["ollama"]
+    )
+    assert allowed.base_url == "http://ollama:11434"
+    with pytest.raises(ValidationError):  # listing is required: a bare name is not loopback
+        LlmSettings(provider="ollama", base_url="http://ollama:11434")
+    with pytest.raises(ValidationError):  # the list names hosts exactly, not by suffix
+        LlmSettings(
+            provider="ollama", base_url="http://ollama.evil.com", plaintext_hosts=["ollama"]
+        )
+
+
+@pytest.mark.parametrize(
+    "host", ["ollama.example.com", "10.0.0.5", "", "-ollama", "Ollama", "a" * 64, "llm_1"]
+)
+def test_plaintext_hosts_are_single_label_names(host: str) -> None:
+    # A dotted name could resolve through public DNS and an IP could be anywhere: neither is
+    # an internal compose service, so plaintext to it is refused when it is listed.
+    with pytest.raises(ValidationError):
+        LlmSettings(plaintext_hosts=[host])
+
+
 def test_the_factory_builds_only_what_is_configured() -> None:
     assert build_provider(LlmSettings()) is None
     built = build_provider(LlmSettings(provider="ollama", model="qwen3:0.6b"))

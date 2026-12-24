@@ -105,7 +105,7 @@ class ImageService:
                 self.db,
                 self.assets,
                 lambda caller: ServiceImageApi(self, caller),
-                provider=self._provider,
+                provider=self._provider if self._settings.agent.enabled else None,
                 settings=self._settings.agent,
                 max_output_tokens=self._settings.llm.max_output_tokens,
             )

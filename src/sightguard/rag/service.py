@@ -31,7 +31,7 @@ from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.llm.provider import Completion, LlmProvider
 from sightguard.logs import log_event
 from sightguard.rag.answer import CheckedAnswer, check, not_found
-from sightguard.rag.context import Source, build_messages, fit_sources
+from sightguard.rag.context import Source, build_messages, fit_sources, source_refs
 from sightguard.rag.settings import RagSettings
 from sightguard.search.service import KEYWORD, VECTOR, SearchRequest, SearchService
 from sightguard.storage.search import SearchHit, SearchIndexRepository
@@ -94,7 +94,7 @@ class RagService:
         if sources:
             messages = build_messages(question, sources)
             completion = provider.complete(messages, self._max_output_tokens)
-            checked = check(completion.text, frozenset(s.asset_id for s in sources))
+            checked = check(completion.text, source_refs(sources))
         trace.get_current_span().set_attributes(
             {
                 "sightguard.rag.sources": len(sources),

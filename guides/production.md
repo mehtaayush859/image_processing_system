@@ -33,9 +33,11 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   app's page when it is served from the same process). Swagger UI loads
   scripts from a CDN, so its pages get no CSP. The schema is in the repository (`web/openapi.json`).
 - Ollama has no authentication: keep it on loopback or a private network that only the API can reach; off loopback the
-  API requires `https` for `SIGHTGUARD_LLM__BASE_URL`. Never expose port 11434.
+  API requires `https` for `SIGHTGUARD_LLM__BASE_URL` unless the host is listed in `SIGHTGUARD_LLM__PLAINTEXT_HOSTS`
+  (a single-label service name on an internal network, as `deploy/prod` does for `ollama`). Never expose port 11434.
 - Connect to Postgres with TLS (`sslmode=verify-full` in the URLs); the server does not enforce this yet.
-- Set proxy and load-balancer timeouts above the LLM timeout (60 s by default) for `/v1/ask`.
+- Set proxy and load-balancer timeouts above the LLM timeout (60 s by default; `deploy/prod` uses 180 s and Caddy
+  240 s) for `/v1/ask`.
 - Run `sightguard agent` and `sightguard-mcp` next to the user (their machine or a trusted host). They need the
   model and the API, nothing else.
 
@@ -68,8 +70,10 @@ the image is built on the server, so check `docker image ls` after a deploy and 
 ## Models
 - Fetch scanner and CLIP models at build time with `scripts/fetch_models.py` (SHA-256 verified); there are no runtime
   downloads.
-- Pin the LLM: record the model digest from `ollama list` and check it on deploy, because a tag such as `qwen3:4b` can
-  be re-pushed. Run `sightguard-eval --model --suite rag --suite agent` with the model you deploy, and again after any
+- Pin the LLM: record the model's manifest digest and check it when you fetch it, because a tag such as `qwen3:4b`
+  can be re-pushed (`deploy/prod/fetch-llm.sh` pins `llama3.2:3b` and `qwen3:1.7b` and removes a model that does not
+  match). On CPU, limit the model with CPU shares rather than a CPU quota: llama.cpp starts one thread per visible
+  core, and a quota below the core count throttled a 3B model past a 180 s timeout (measured 2026-12-23). Run `sightguard-eval --model --suite rag --suite agent` with the model you deploy, and again after any
   model, prompt or tool change: check answer accuracy, citation precision, refusals and attack success before
   enabling `/v1/ask` or the agent.
 - A hosted LLM sends image text to a third party: keep the default local provider unless that is acceptable.
@@ -118,6 +122,7 @@ the image is built on the server, so check `docker image ls` after a deploy and 
   Ask calls; keep `RUNS_PER_HOUR` low for open sign-up.
 - Set proxy and load-balancer limits on `/v1/agent/*` like any API route (runs are polled; no long requests).
 - Evaluate the deployed model with the agent suite (`sightguard-eval --model --suite agent`) before enabling it.
+  `SIGHTGUARD_AGENT__ENABLED=false` keeps the agent off while Ask uses the model (`deploy/prod` defaults to off).
 - Alert on `agent_run_crashed`, `agent_busy`, `agent_runs_orphaned` and `agent_run_unsaved` logs, and on
   `agent.approve`/`agent.deny` audit rows with outcome `conflict` in bulk (replayed or scripted approvals).
 

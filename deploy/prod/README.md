@@ -26,8 +26,26 @@ sudo deploy/prod/admin.sh access invite you@example.com   # sign-up is invite-on
 | `backup.sh` | `pg_dump` + uploaded images, GnuPG AES-256 with the backup key, kept 7 days (nightly via cron) |
 | `restore.sh <db> <blobs>` | replace the database and images from a backup (asks for confirmation) |
 | `logs.sh [service]` | follow logs |
+| `fetch-llm.sh MODEL` | pull `llama3.2:3b` or `qwen3:1.7b` into the Ollama volume and check its pinned manifest digest |
 | `admin.sh access\|users\|assets ...` | operator commands on the admin DB role: `access list\|invite\|revoke`, `users list\|disable\|enable\|delete --yes`, `assets remove ID` |
 
 Copy backups and `/etc/sightguard/backup.key` off the server: without the key, backups cannot be decrypted.
 Defaults suit a 12 GB VM (`SG_*_MEM`); the LLM is off (`SIGHTGUARD_LLM__PROVIDER=none`) until you evaluate a
 model ([Production checklist → Models](../../guides/production.md#models)).
+
+### Ask with a local model (optional)
+
+The `ollama` service (compose profile `llm`) runs the model on an internal network that only the API joins: it
+has no internet access and no published port. `fetch-llm.sh` downloads models on a separate network.
+
+```bash
+sudo deploy/prod/fetch-llm.sh llama3.2:3b   # about 2 GB; add qwen3:1.7b for a backup
+sudo nano /etc/sightguard/sightguard.env    # SIGHTGUARD_LLM__PROVIDER=ollama, SG_API_MEM=2g, SG_WORKER_MEM=3g
+sudo deploy/prod/deploy.sh                  # starts Ollama, checks the model is there, then the API
+```
+
+To switch models set `SIGHTGUARD_LLM__MODEL` (fetch it first) and deploy again; to turn Ask off set the provider
+back to `none` and deploy (the Ollama container is removed, the volume kept). The web agent stays off
+(`SIGHTGUARD_AGENT__ENABLED=false`): small models fail most agent tasks. Limits: `SG_LLM_MEM` (4g),
+`SG_LLM_CPU_SHARES` (256: the worker's scans win under contention), `SG_LLM_KEEP_ALIVE` (30m before the model
+is unloaded; the first question after that takes longer).

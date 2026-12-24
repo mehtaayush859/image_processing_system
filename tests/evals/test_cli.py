@@ -31,6 +31,14 @@ def test_writes_a_report_with_only_ids_and_numbers(tmp_path: Path) -> None:
     assert "evil.example" not in path.read_text()  # outcomes keep no model text
 
 
+def test_the_model_settings_parse_as_the_apis_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The production compose file sets the plaintext allow-list as JSON (M15)."""
+    monkeypatch.setenv("SIGHTGUARD_LLM__PROVIDER", "ollama")
+    monkeypatch.setenv("SIGHTGUARD_LLM__BASE_URL", "http://ollama:11434")
+    monkeypatch.setenv("SIGHTGUARD_LLM__PLAINTEXT_HOSTS", '["ollama"]')
+    assert cli._model(use_model=True) is not None
+
+
 def test_classifier_needs_a_model_dir(tmp_path: Path) -> None:
     assert run(tmp_path, "--classifier") == 2
 

@@ -76,3 +76,21 @@ it("does not send an empty question", async () => {
   expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
   expect(server.find("POST /v1/ask")).toHaveLength(0);
 });
+
+it("tells the user a local model is slow while it answers", async () => {
+  let reply: (r: Response) => void = () => undefined;
+  mockApi({
+    "GET /v1/me": json(ME),
+    "POST /v1/ask": () =>
+      new Promise<Response>((resolve) => {
+        reply = resolve;
+      }),
+  });
+  const { user } = renderApp("/ask");
+  await user.type(await screen.findByLabelText("Your question"), "What was the total?");
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByText(/can take a minute or two/)).toBeInTheDocument();
+  reply(json({ answer: "Done.", grounded: true, citations: [], sources: 1, rankers: [] }));
+  expect(await screen.findByText("Done.")).toBeInTheDocument();
+  expect(screen.queryByText(/can take a minute or two/)).not.toBeInTheDocument();
+});

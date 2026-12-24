@@ -56,7 +56,7 @@
       "AgentRunListOut": {
         "properties": {
           "enabled": {
-            "description": "False when no language model is configured",
+            "description": "False when no language model is configured or the agent is turned off",
             "title": "Enabled",
             "type": "boolean"
           },

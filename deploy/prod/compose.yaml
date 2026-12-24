@@ -5,6 +5,21 @@
 # each service gets only the variables it needs, and the admin credentials reach only db and migrate.
 name: sightguard-prod  # distinct from the development stack (compose.yaml), so volumes never mix
 
+# Ollama (M15, opt-in): the local model behind Ask. Pinned by digest (0.40.25, multi-arch index).
+x-ollama: &ollama
+  image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+  volumes:
+    - ollama:/root/.ollama
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
 x-app: &app
   image: sightguard:prod
   build:
@@ -128,6 +143,14 @@ services:
       SIGHTGUARD_MAIL__PASSWORD: ${SIGHTGUARD_MAIL__PASSWORD:?set in the env file}
       SIGHTGUARD_MAIL__FROM_ADDRESS: ${SIGHTGUARD_MAIL__FROM_ADDRESS:?set in the env file}
       SIGHTGUARD_LLM__PROVIDER: ${SIGHTGUARD_LLM__PROVIDER:-none}
+      # With provider "ollama": the llm service below, reached in plain http on an internal-only
+      # network (the prompt never leaves the VM). Ask on a 2-core VM takes about a minute.
+      SIGHTGUARD_LLM__BASE_URL: http://ollama:11434
+      SIGHTGUARD_LLM__PLAINTEXT_HOSTS: '["ollama"]'
+      SIGHTGUARD_LLM__MODEL: ${SIGHTGUARD_LLM__MODEL:-llama3.2:3b}
+      SIGHTGUARD_LLM__TIMEOUT_SECONDS: ${SIGHTGUARD_LLM__TIMEOUT_SECONDS:-180}
+      SIGHTGUARD_RAG__MAX_CONCURRENT: "1"  # Ollama answers one at a time; a second waits as busy
+      SIGHTGUARD_AGENT__ENABLED: ${SIGHTGUARD_AGENT__ENABLED:-false}
       SIGHTGUARD_SEARCH__EMBEDDER: clip
       SIGHTGUARD_SEARCH__MODEL_DIR: /models
     volumes:
@@ -136,6 +159,7 @@ services:
     networks:
       backend: {}
       edge: {}  # Caddy reaches it here; also its route out to the mail server
+      llm: {}  # the model, if enabled
     mem_limit: ${SG_API_MEM:-3g}
     depends_on:
       db: { condition: service_healthy }
@@ -165,6 +189,38 @@ services:
     healthcheck: { disable: true }  # no port; restart-on-exit covers it
     depends_on:
       db: { condition: service_healthy }
+
+  # Started by deploy.sh only when SIGHTGUARD_LLM__PROVIDER=ollama (profile "llm"). It has no
+  # route to the internet and no published port: only the API reaches it.
+  ollama:
+    <<: *ollama
+    profiles: [llm]
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_MAX_LOADED_MODELS: "1"  # never two models in memory (they OOM-killed it in tests)
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: ${SG_LLM_KEEP_ALIVE:-30m}  # unload after idle; next question loads again
+      OLLAMA_NOPRUNE: "1"
+    networks: [llm]
+    mem_limit: ${SG_LLM_MEM:-4g}  # llama3.2:3b uses ~3.3 GiB loaded
+    # A weight, not a quota: the model uses idle cores, and the scanner (weight 1024) wins when both
+    # want the CPU. llama.cpp runs one thread per core, so a quota (cpus: 1.5) throttled it to
+    # minutes per answer in testing.
+    cpu_shares: ${SG_LLM_CPU_SHARES:-256}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+
+  # One-off: deploy/prod/fetch-llm.sh MODEL downloads a model into the shared volume. The only
+  # Ollama container with internet access, and it runs only during the download.
+  ollama-pull:
+    <<: *ollama
+    profiles: [llm-pull]
+    entrypoint: ["/bin/sh", "-c"]
+    networks: [llm-pull]
 
   caddy:
     image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
@@ -197,6 +253,9 @@ services:
 networks:
   backend:
     internal: true  # no route to the internet
+  llm:
+    internal: true  # API ↔ model only
+  llm-pull: {}  # model downloads (fetch-llm.sh)
   edge:
     ipam:
       config:
@@ -204,5 +263,6 @@ networks:
 
 volumes:
   pgdata:
+  ollama:  # model weights (fetch-llm.sh)
   caddy_data:
   caddy_config:

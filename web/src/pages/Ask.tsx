@@ -52,6 +52,12 @@ export function Ask() {
       </form>
 
       <div className="mt-6">
+        {ask.isPending && (
+          <p role="status" className="text-sm text-subtle">
+            Reading your images and writing an answer. The model runs on a small server, so this can
+            take a minute or two.
+          </p>
+        )}
         {ask.isError &&
           (notEnabled(ask.error) ? (
             <Alert tone="warn" title="Ask isn't available right now">

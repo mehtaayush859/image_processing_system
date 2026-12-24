@@ -34,12 +34,14 @@ All configuration comes from environment variables with the `SIGHTGUARD_` prefix
 | `SIGHTGUARD_SEARCH__CANDIDATES` / `__RRF_K` | `100` / `60` | Candidates per ranker before fusion; RRF constant |
 | `SIGHTGUARD_SEARCH__MIN_SIMILARITY` | `0.26` | Cosine similarity a text query's image match needs (keyword matches and "find similar" are not floored); raise it for fewer, closer matches |
 | `SIGHTGUARD_SEARCH__STATEMENT_TIMEOUT_MS` | `2000` | Per-search database time budget (503 `busy` when exceeded) |
+| `SIGHTGUARD_AGENT__ENABLED` | `true` | REST: run the web agent when a model is configured; `false` keeps the model for Ask only |
 | `SIGHTGUARD_AGENT__MAX_STEPS` / `__MAX_TOOL_CALLS` | `8` / `12` | Agent: model calls and tool calls per session |
 | `SIGHTGUARD_AGENT__MAX_TOKENS` / `__WALL_SECONDS` | `40000` / `120` | Agent: tokens (prompt + output, summed over steps) and wall time per session |
 | `SIGHTGUARD_MCP__HOST` / `__PORT` | `127.0.0.1` / `8765` | MCP HTTP transport; the host must be loopback |
 | `SIGHTGUARD_MCP__TOKEN_SHA256` | unset | MCP HTTP: SHA-256 (hex) of the bearer token; required for `--transport http` |
 | `SIGHTGUARD_LLM__PROVIDER` / `__MODEL` | `none` / `qwen3:4b` | API: `ollama` enables `POST /v1/ask` with this model |
-| `SIGHTGUARD_LLM__BASE_URL` | `http://127.0.0.1:11434` | Ollama URL; plain http only to a loopback host |
+| `SIGHTGUARD_LLM__BASE_URL` | `http://127.0.0.1:11434` | Ollama URL; plain http only to a loopback host or one in `__PLAINTEXT_HOSTS` |
+| `SIGHTGUARD_LLM__PLAINTEXT_HOSTS` | `[]` | JSON list of up to 4 single-label service names (e.g. `["ollama"]`) reachable over plain http on a private network |
 | `SIGHTGUARD_LLM__TIMEOUT_SECONDS` / `__MAX_OUTPUT_TOKENS` / `__CONTEXT_TOKENS` | `60` / `512` / `8192` | Per-call budgets |
 | `SIGHTGUARD_RAG__TOP_K` / `__MAX_SOURCE_CHARS` / `__MAX_CONTEXT_CHARS` | `5` / `1500` / `6000` | Images retrieved and how much of their text reaches the model |
 | `SIGHTGUARD_RAG__MAX_CONCURRENT` | `2` | Questions answered at once per API process (503 `busy` beyond) |

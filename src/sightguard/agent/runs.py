@@ -199,7 +199,7 @@ class AgentRuns:
         owner = caller.principal.require_owner(Scope.ASSETS_READ)
         provider = self._provider
         if provider is None:
-            raise SightGuardError(ErrorCode.UNAVAILABLE, "no language model is configured")
+            raise SightGuardError(ErrorCode.UNAVAILABLE, "the agent is not enabled on this server")
         task = task.strip()
         if not 1 <= len(task) <= MAX_TASK_CHARS:
             raise SightGuardError(
