@@ -169,6 +169,16 @@ export function useScanReport(id: string, enabled: boolean) {
   });
 }
 
+/** Ask the operator to look at a quarantine (one open request per image). */
+export function useRequestReview(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      unwrap(api.POST("/v1/assets/{asset_id}/review", { params: { path: { asset_id: id } } })),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.scan(id) }),
+  });
+}
+
 export function useUpload() {
   const client = useQueryClient();
   return useMutation({

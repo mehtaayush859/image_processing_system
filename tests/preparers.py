@@ -16,6 +16,7 @@ from sightguard.telemetry.stages import StageClock
 from tests.embedders import ColourEmbedder
 
 VERSION = "rules-test;ocr=fake;classifier=none"
+THRESHOLD = 0.5  # the scanner's default, for workers deciding a rescan
 SUSPICIOUS = Finding("override_instructions", Source.OCR, ("native",), 0.9, "ignore previous")
 
 
@@ -35,6 +36,15 @@ def clean_without_embedder(data: bytes, limits: Limits) -> Prepared:
 
 def suspicious(data: bytes, limits: Limits) -> Prepared:
     report = ScanReport(0.9, Verdict.QUARANTINED, (SUSPICIOUS,), VERSION, "ignore previous")
+    return Prepared(normalize(data, limits), report)
+
+
+IN_METADATA = Finding("override_instructions", Source.METADATA, (), 0.6, "ignore previous")
+
+
+def suspicious_metadata(data: bytes, limits: Limits) -> Prepared:
+    """Quarantined for text in the upload's metadata, which normalising strips (M14)."""
+    report = ScanReport(0.6, Verdict.QUARANTINED, (IN_METADATA,), VERSION)
     return Prepared(normalize(data, limits), report)
 
 

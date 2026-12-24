@@ -2,7 +2,13 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import type { Asset, ScanReport } from "@/api/client";
-import { useAsset, useAssetImage, useDeleteAsset, useScanReport } from "@/api/hooks";
+import {
+  useAsset,
+  useAssetImage,
+  useDeleteAsset,
+  useRequestReview,
+  useScanReport,
+} from "@/api/hooks";
 import { BlobImage, saveBlob } from "@/components/BlobImage";
 import { Alert, ErrorAlert } from "@/components/ui/Alert";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
@@ -88,7 +94,39 @@ function ScanCard({ report }: { report: ScanReport }) {
       ) : (
         <p className="mt-3 text-sm">No hidden instructions were found.</p>
       )}
+      {!clean && <Review report={report} />}
     </Card>
+  );
+}
+
+function Review({ report }: { report: ScanReport }) {
+  const request = useRequestReview(report.asset_id);
+  if (report.review_requested_at) {
+    return (
+      <p className="mt-4 text-sm text-muted">
+        Review requested {formatDate(report.review_requested_at, true)}. The image is scanned again;
+        if it comes back clean, it becomes ready.
+      </p>
+    );
+  }
+  return (
+    <div className="mt-4 flex flex-col gap-3 border-t border-line pt-4">
+      <p className="text-sm text-muted">
+        Think this is a mistake, for example an ordinary screenshot? Ask for a review.
+      </p>
+      {request.isError && <ErrorAlert error={request.error} />}
+      <div>
+        <Button
+          variant="secondary"
+          busy={request.isPending}
+          onClick={() => {
+            request.mutate();
+          }}
+        >
+          Request review
+        </Button>
+      </div>
+    </div>
   );
 }
 

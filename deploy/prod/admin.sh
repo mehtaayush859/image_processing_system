@@ -5,8 +5,10 @@
 #   sudo deploy/prod/admin.sh access revoke someone@example.com
 #   sudo deploy/prod/admin.sh users list | disable EMAIL | enable EMAIL | delete EMAIL --yes
 #   sudo deploy/prod/admin.sh assets remove ASSET_ID         # take one image down
+#   sudo deploy/prod/admin.sh assets rescan ASSET_ID | --quarantined   # scan quarantined images again
+#   sudo deploy/prod/admin.sh reviews list                   # owners' open review requests
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 need_env_file
-[[ $# -gt 0 ]] || die "usage: admin.sh access|users|assets ... (see the comments at the top)"
+[[ $# -gt 0 ]] || die "usage: admin.sh access|users|assets|reviews ... (see the comments at the top)"
 dc run --rm --no-deps admin "$@"

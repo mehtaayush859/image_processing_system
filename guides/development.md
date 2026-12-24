@@ -319,6 +319,7 @@ src/sightguard/
   service.py                  transport-independent application service (auth, rate limits)
   assets.py                   owner-scoped asset operations with audit events (upload = enqueue)
   ingest.py                   ingest worker: claim, scan + normalise in the sandbox, mark ready/quarantined/rejected
+                              (and operator rescans of quarantined images: scan/rescan.py)
   scan/                       injection scanner: views, OCR (RapidOCR), rules, optional classifier, model pins
   search/                     CLIP embedders (ONNX), search settings, search service
   llm/                        LLM provider port and the Ollama adapter (stdlib HTTP, no proxies or redirects)

@@ -1,5 +1,6 @@
-"""Operator commands (M13b): access list/invite/revoke, users list/disable/enable/delete and asset
-takedown, through ``sightguard.cli.main`` with the admin role, plus their audit events."""
+"""Operator commands (M13b, M14): access list/invite/revoke, users list/disable/enable/delete,
+asset takedown and rescan, and review requests, through ``sightguard.cli.main`` with the admin
+role, plus their audit events."""
 
 from __future__ import annotations
 
@@ -18,9 +19,19 @@ from sightguard.auth import Scope, generate_key
 from sightguard.cli import main
 from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.ids import new_ulid
+from sightguard.scan.model import ScanReport, Verdict
 from sightguard.storage.accounts import UserRepository
 from sightguard.storage.blobs import AssetBlobs
-from sightguard.storage.repositories import AssetRepository, KeyRepository, NewAsset
+from sightguard.storage.repositories import (
+    AssetRepository,
+    JobRepository,
+    KeyRepository,
+    NewAsset,
+    ReadyAsset,
+    ScanReportRepository,
+)
+from sightguard.storage.reviews import ReviewRepository
+from tests import preparers
 from tests.api.conftest import PEPPER
 from tests.conftest import PgUrls
 
@@ -248,3 +259,90 @@ def test_image_commands_need_the_blob_dir(
     monkeypatch.delenv("SIGHTGUARD_BLOB_DIR")
     assert main(["assets", "remove", new_ulid()]) == 1
     assert "SIGHTGUARD_BLOB_DIR" in capsys.readouterr().err
+
+
+QUARANTINED = ScanReport(0.9, Verdict.QUARANTINED, (preparers.SUSPICIOUS,), preparers.VERSION)
+
+
+def held(admin: psycopg.Connection, owner: str) -> str:
+    """A quarantined asset as the worker leaves it: report, status, finished job."""
+    asset_id = received(admin, owner)
+    JobRepository(admin).enqueue(asset_id)
+    ScanReportRepository(admin).insert(owner, asset_id, QUARANTINED)
+    ready = ReadyAsset(40, 20, 100, secrets.token_hex(32), None)
+    AssetRepository(admin).mark_quarantined(owner, asset_id, ready, "injection_suspected")
+    admin.execute("UPDATE ingest_jobs SET state = 'done' WHERE asset_id = %s", (asset_id,))
+    return asset_id
+
+
+def job_kind_and_state(admin: psycopg.Connection, asset_id: str) -> tuple[object, ...] | None:
+    return admin.execute(
+        "SELECT kind, state, attempts FROM ingest_jobs WHERE asset_id = %s", (asset_id,)
+    ).fetchone()
+
+
+def test_assets_rescan_queues_one_quarantined_image(
+    admin_env: PgUrls, admin: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    owner = make_user(admin, email())
+    asset_id = held(admin, owner)
+    assert main(["assets", "rescan", asset_id]) == 0
+    assert f"queued a rescan of {asset_id}" in capsys.readouterr().out
+    assert job_kind_and_state(admin, asset_id) == ("rescan", "queued", 0)
+    assert last_cli_action(admin) == "asset.rescan"
+
+    assert main(["assets", "rescan", asset_id]) == 1  # already queued
+    assert "queued or running" in capsys.readouterr().err
+    assert main(["assets", "rescan", received(admin, owner)]) == 1  # not quarantined
+    assert main(["assets", "rescan", new_ulid()]) == 1  # no such asset
+    assert "not found" in capsys.readouterr().err
+    assert main(["assets", "rescan", "nope"]) == 1
+
+
+def test_assets_rescan_quarantined_queues_every_one(
+    admin_env: PgUrls, admin: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    owner = make_user(admin, email())
+    first, second = held(admin, owner), held(admin, owner)
+    assert main(["assets", "rescan", "--quarantined"]) == 0
+    out = capsys.readouterr().out
+    assert f"queued a rescan of {first}" in out
+    assert f"queued a rescan of {second}" in out
+    assert job_kind_and_state(admin, second) == ("rescan", "queued", 0)
+    audits = admin.execute(
+        "SELECT owner_id, outcome FROM audit_events WHERE action = 'asset.rescan' "
+        "AND asset_id = %s",
+        (first,),
+    ).fetchall()
+    assert audits == [(owner, "queued")]
+
+    admin.execute(
+        "UPDATE ingest_jobs SET state = 'running', locked_until = now() WHERE "
+        "kind = 'rescan' AND state = 'queued'"
+    )  # other tests' rescans too: all taken
+    assert main(["assets", "rescan", "--quarantined"]) == 0
+    assert "no quarantined images to rescan" in capsys.readouterr().out
+
+
+def test_assets_rescan_needs_an_id_or_quarantined() -> None:
+    with pytest.raises(SystemExit):
+        main(["assets", "rescan"])
+    with pytest.raises(SystemExit):
+        main(["assets", "rescan", new_ulid(), "--quarantined"])
+
+
+def test_reviews_list_shows_open_requests(
+    admin_env: PgUrls, admin: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    admin.execute("DELETE FROM review_requests")
+    assert main(["reviews", "list"]) == 0
+    assert "no open review requests" in capsys.readouterr().out
+    owner = make_user(admin, email())
+    asset_id = held(admin, owner)
+    assert ReviewRepository(admin).request(owner, asset_id) is not None
+    assert main(["reviews", "list"]) == 0
+    line = capsys.readouterr().out.strip()
+    assert asset_id in line
+    assert owner in line
+    assert "risk 0.90" in line
+    assert preparers.VERSION in line

@@ -128,6 +128,14 @@ class ScanReportOut(BaseModel):
     findings: list[FindingOut]
     scanner_version: str = Field(description="Ruleset, OCR and classifier that produced this")
     created_at: datetime
+    review_requested_at: datetime | None = Field(
+        description="When you asked for a review of this quarantine; cleared once it is rescanned"
+    )
+
+
+class ReviewOut(BaseModel):
+    asset_id: str
+    requested_at: datetime = Field(description="When the review was first requested")
 
 
 class AssetPageOut(BaseModel):

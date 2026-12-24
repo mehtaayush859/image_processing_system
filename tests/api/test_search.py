@@ -28,6 +28,7 @@ from sightguard.storage.blobs import AssetBlobs
 from sightguard.storage.db import Database
 from sightguard.storage.repositories import KeyRepository, OwnerRepository
 from sightguard.storage.search import SearchIndexRepository
+from tests import preparers
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS
 from tests.conftest import PgUrls
 from tests.embedders import ColourEmbedder
@@ -132,7 +133,12 @@ def ingest(worker_db: Database, blob_dir: Path) -> Ingest:
         )
         assert resp.status_code == 202, resp.text
         worker = IngestWorker(
-            worker_db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), preparer
+            worker_db,
+            AssetBlobs.local(blob_dir),
+            Sandbox(TEST_LIMITS),
+            IngestSettings(),
+            preparer,
+            threshold=preparers.THRESHOLD,
         )
         while worker.run_once():
             pass

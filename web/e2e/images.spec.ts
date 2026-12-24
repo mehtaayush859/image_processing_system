@@ -53,6 +53,11 @@ test("an image with hidden instructions is quarantined, with its findings", asyn
   await expect(page.getByRole("link", { name: "Transform" })).toHaveCount(0);
   await expectAccessible(page);
 
+  // The owner can ask for a review (cookie session + CSRF); asking is recorded, not a release.
+  await page.getByRole("button", { name: "Request review" }).click();
+  await expect(page.getByText(/Review requested/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Request review" })).toHaveCount(0);
+
   // Quarantined images never reach search results.
   await page.goto("/search?q=instructions");
   await expect(page.getByText("No matches")).toBeVisible();

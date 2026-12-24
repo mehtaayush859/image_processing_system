@@ -1,4 +1,4 @@
-"""Operator actions behind the ``sightguard access|users|assets`` commands (M13b).
+"""Operator actions behind the ``sightguard access|users|assets|reviews`` commands (M13b, M14).
 
 Each function runs on a connection with the admin role, inside one transaction the caller owns,
 and writes an audit event (transport ``cli``). Emails are normalised here, so the CLI can pass what
@@ -17,7 +17,13 @@ from sightguard.ids import is_ulid
 from sightguard.storage.access import AccessEntry, InviteRepository
 from sightguard.storage.accounts import AdminUserRepository, UserRecord, UserRepository
 from sightguard.storage.blobs import AssetBlobs
-from sightguard.storage.repositories import AssetRepository, AuditEvent, AuditRepository
+from sightguard.storage.repositories import (
+    AssetRepository,
+    AuditEvent,
+    AuditRepository,
+    JobRepository,
+)
+from sightguard.storage.reviews import OpenReview, ReviewRepository
 
 TRANSPORT = "cli"
 
@@ -103,3 +109,39 @@ def remove_asset(conn: psycopg.Connection, asset_id: str, blobs: AssetBlobs) -> 
         AuditEvent("asset.delete", "ok", TRANSPORT, owner_id=owner_id, asset_id=asset_id)
     )
     return owner_id
+
+
+def rescan_asset(conn: psycopg.Connection, asset_id: str) -> str:
+    """Queue a rescan of one quarantined image (M14); returns the owner ID. The worker scans its
+    stored PNG again and releases it if it is now clean."""
+    if not is_ulid(asset_id):
+        raise SightGuardError(ErrorCode.INVALID_REQUEST, "asset IDs are 26-character ULIDs")
+    owner_id = AssetRepository(conn).owner_of(asset_id)
+    if owner_id is None:
+        raise SightGuardError(ErrorCode.NOT_FOUND, "asset not found")
+    if not JobRepository(conn).queue_rescan(asset_id):
+        raise SightGuardError(
+            ErrorCode.CONFLICT, "asset is not quarantined, or a job for it is queued or running"
+        )
+    _audit_rescan(conn, owner_id, asset_id)
+    return owner_id
+
+
+def rescan_quarantined(conn: psycopg.Connection) -> list[str]:
+    """Queue a rescan of every quarantined image not already queued, e.g. after a scanner fix;
+    returns their IDs."""
+    queued = JobRepository(conn).queue_all_rescans()
+    for asset_id, owner_id in queued:
+        _audit_rescan(conn, owner_id, asset_id)
+    return [asset_id for asset_id, _ in queued]
+
+
+def _audit_rescan(conn: psycopg.Connection, owner_id: str, asset_id: str) -> None:
+    AuditRepository(conn).insert(
+        AuditEvent("asset.rescan", "queued", TRANSPORT, owner_id=owner_id, asset_id=asset_id)
+    )
+
+
+def list_reviews(conn: psycopg.Connection) -> list[OpenReview]:
+    """Owners' open review requests, oldest first."""
+    return ReviewRepository(conn).list_open()

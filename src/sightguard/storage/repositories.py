@@ -27,6 +27,7 @@ OWNER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")  # same rule as the own
 _QUOTA_LOCK_CLASS = 1  # two-int advisory-lock space, separate from the migration lock
 # status_reason once the worker's retries are used up: transient, so a re-upload retries it.
 PROCESSING_FAILED = "processing_failed"
+INGEST, RESCAN = "ingest", "rescan"  # ingest_jobs.kind
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +68,7 @@ class ReadyAsset:
 
 @dataclass(frozen=True, slots=True)
 class StoredScanReport:
-    """A scan report as stored for an asset (one per asset, written once by the worker)."""
+    """An asset's current scan report (one per asset; a rescan replaces it, keeping history)."""
 
     asset_id: str
     risk_score: float
@@ -75,6 +76,7 @@ class StoredScanReport:
     findings: tuple[Finding, ...]
     scanner_version: str
     created_at: datetime
+    review_requested_at: datetime | None = None  # the owner's open review request (M14)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +88,7 @@ class Job:
     attempts: int
     request_id: str | None = None  # of the upload that queued it (correlation, M9)
     traceparent: str | None = None  # the upload's span, linked from the worker's trace
+    kind: str = INGEST  # INGEST an upload, or RESCAN the stored PNG of a quarantined asset (M14)
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +285,19 @@ class AssetRepository:
             ),
         )
 
+    def release(self, owner_id: str, asset_id: str) -> bool:
+        """Worker only: a quarantined asset whose rescan came back clean becomes ready (M14).
+
+        Needs the clean report first (gate trigger). Dimensions stay: the stored PNG is unchanged.
+        False if the asset is no longer quarantined.
+        """
+        cur = self._conn.execute(
+            "UPDATE assets SET status = 'ready', status_reason = NULL "
+            "WHERE owner_id = %s AND id = %s AND status = 'quarantined'",
+            (owner_id, asset_id),
+        )
+        return cur.rowcount == 1
+
     def mark_rejected(self, owner_id: str, asset_id: str, reason: str) -> None:
         """Worker only. ``reason`` is an error code, never free text."""
         self._conn.execute(
@@ -315,7 +331,7 @@ def _finding(row: dict[str, object]) -> Finding:
 
 
 class ScanReportRepository:
-    """Scan reports, scoped by owner like assets (SR-13). Only the worker can insert them."""
+    """Scan reports, scoped by owner like assets (SR-13). Only the worker can write them."""
 
     def __init__(self, conn: psycopg.Connection) -> None:
         self._conn = conn
@@ -325,25 +341,39 @@ class ScanReportRepository:
             "INSERT INTO scan_reports "
             "(asset_id, owner_id, risk_score, verdict, findings, scanner_version) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
-            (
-                asset_id,
-                owner_id,
-                report.risk_score,
-                report.verdict.value,
-                Jsonb([_finding_json(f) for f in report.findings]),
-                report.scanner_version,
-            ),
+            self._params(owner_id, asset_id, report),
+        )
+
+    def replace(self, owner_id: str, asset_id: str, report: ScanReport) -> None:
+        """A rescan's report becomes current; the old one moves to ``scan_report_history``."""
+        self._conn.execute(
+            "SELECT replace_scan_report(%s, %s, %s, %s, %s, %s)",
+            self._params(owner_id, asset_id, report),
+        )
+
+    @staticmethod
+    def _params(owner_id: str, asset_id: str, report: ScanReport) -> tuple[object, ...]:
+        return (
+            asset_id,
+            owner_id,
+            report.risk_score,
+            report.verdict.value,
+            Jsonb([_finding_json(f) for f in report.findings]),
+            report.scanner_version,
         )
 
     def get(self, owner_id: str, asset_id: str) -> StoredScanReport | None:
         row = self._conn.execute(
-            "SELECT asset_id, risk_score, verdict, findings, scanner_version, created_at "
-            "FROM scan_reports WHERE owner_id = %s AND asset_id = %s",
+            "SELECT r.asset_id, r.risk_score, r.verdict, r.findings, r.scanner_version, "
+            "r.created_at, q.requested_at "
+            "FROM scan_reports AS r LEFT JOIN review_requests AS q "
+            "ON q.asset_id = r.asset_id AND q.owner_id = r.owner_id "
+            "WHERE r.owner_id = %s AND r.asset_id = %s",
             (owner_id, asset_id),
         ).fetchone()
         if row is None:
             return None
-        asset, risk, verdict, findings, version, created_at = row
+        asset, risk, verdict, findings, version, created_at, requested_at = row
         return StoredScanReport(
             asset_id=asset,
             risk_score=risk,
@@ -351,6 +381,7 @@ class ScanReportRepository:
             findings=tuple(_finding(f) for f in findings),
             scanner_version=version,
             created_at=created_at,
+            review_requested_at=requested_at,
         )
 
 
@@ -371,6 +402,35 @@ class JobRepository:
             (asset_id, current_request_id(), current_traceparent()),
         )
 
+    def queue_rescan(self, asset_id: str) -> bool:
+        """Admin only (M14): queue a rescan of one quarantined asset's stored PNG.
+
+        Re-uses the asset's job row, so only a finished one (``done``/``failed``) is re-queued: a
+        job still queued or running is left alone. False if the asset is not quarantined or its
+        job is not finished.
+        """
+        return bool(self._queue_rescans(sql.SQL("AND j.asset_id = %s"), (asset_id,)))
+
+    def queue_all_rescans(self) -> list[tuple[str, str]]:
+        """Admin only (M14): queue a rescan of every quarantined asset whose job is finished;
+        returns their (asset ID, owner ID) pairs, by asset ID."""
+        return self._queue_rescans(sql.SQL(""), ())
+
+    def _queue_rescans(
+        self, only: sql.Composable, params: tuple[str, ...]
+    ) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            sql.SQL(
+                "UPDATE ingest_jobs AS j SET kind = 'rescan', state = 'queued', attempts = 0, "
+                "last_error = NULL, run_after = now(), request_id = %s, traceparent = %s, "
+                "updated_at = now() FROM assets AS a "
+                "WHERE a.id = j.asset_id AND a.status = 'quarantined' "
+                "AND j.state IN ('done', 'failed') {} RETURNING j.asset_id, a.owner_id"
+            ).format(only),
+            (current_request_id(), current_traceparent(), *params),
+        ).fetchall()
+        return sorted((str(asset), str(owner)) for asset, owner in rows)
+
     def claim(self, lease_seconds: float, max_attempts: int) -> Job | None:
         """Take the next due job, or a crashed worker's job whose lease expired.
 
@@ -387,7 +447,8 @@ class JobRepository:
             "  WHERE (state = 'queued' AND run_after <= now()) "
             "     OR (state = 'running' AND locked_until < now() AND attempts < %s) "
             "  ORDER BY run_after LIMIT 1 FOR UPDATE SKIP LOCKED"
-            ") RETURNING j.asset_id, a.owner_id, j.attempts, j.request_id, j.traceparent",
+            ") RETURNING j.asset_id, a.owner_id, j.attempts, j.request_id, j.traceparent, "
+            "j.kind",
             (lease_seconds, max_attempts),
         ).fetchone()
         return None if row is None else Job(*row)
@@ -400,10 +461,21 @@ class JobRepository:
             "FROM assets AS a "
             "WHERE a.id = j.asset_id AND j.state = 'running' AND j.locked_until < now() "
             "AND j.attempts >= %s "
-            "RETURNING j.asset_id, a.owner_id, j.attempts, j.request_id, j.traceparent",
+            "RETURNING j.asset_id, a.owner_id, j.attempts, j.request_id, j.traceparent, j.kind",
             (max_attempts,),
         ).fetchall()
         return [Job(*row) for row in rows]
+
+    def hold(self, job: Job) -> bool:
+        """Lock this claim's job row until the transaction ends. False if it is no longer owned.
+        A rescan holds the row while it replaces the report (which needs it running), then
+        finishes it."""
+        row = self._conn.execute(
+            "SELECT 1 FROM ingest_jobs WHERE asset_id = %s AND state = 'running' AND attempts = %s "
+            "FOR UPDATE",
+            (job.asset_id, job.attempts),
+        ).fetchone()
+        return row is not None
 
     def finish(self, job: Job, *, failed_with: str | None = None) -> bool:
         """Mark the job done (or failed). False if this claim no longer owns it (fenced)."""

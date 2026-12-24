@@ -33,6 +33,7 @@ from sightguard.storage.db import Database
 from sightguard.storage.repositories import KeyRepository, OwnerRepository
 from sightguard.tools.api import Png, RestImageApi
 from sightguard.tools.registry import TOOLS
+from tests import preparers
 from tests.agent.test_loop import calls, script
 from tests.api.conftest import NO_RATE_LIMITS, PEPPER, TEST_LIMITS
 from tests.conftest import PgUrls
@@ -108,7 +109,12 @@ def ingest(base_url: str, worker_db: Database, blob_dir: Path) -> Any:
             "/v1/assets", {}, "image", data, 64 * 1024
         )
         worker = IngestWorker(
-            worker_db, AssetBlobs.local(blob_dir), Sandbox(TEST_LIMITS), IngestSettings(), preparer
+            worker_db,
+            AssetBlobs.local(blob_dir),
+            Sandbox(TEST_LIMITS),
+            IngestSettings(),
+            preparer,
+            threshold=preparers.THRESHOLD,
         )
         while worker.run_once():
             pass

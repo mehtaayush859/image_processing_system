@@ -127,7 +127,8 @@ flowchart LR
 2. **Scan.** A worker claims the job (`FOR UPDATE SKIP LOCKED`) and runs decode, OCR, scoring and embedding in a
    fresh sandboxed child process.
 3. **Gate.** Clean images become `ready` and are indexed. Suspicious images become `quarantined`: kept for
-   review, never served or searched.
+   review, never served or searched. The owner can request a review, and an operator rescan releases the image
+   if it now scans clean.
 4. **Use.** Search, Ask and the agent only ever see `ready` images, and they treat even those as untrusted.
 
 <details>
