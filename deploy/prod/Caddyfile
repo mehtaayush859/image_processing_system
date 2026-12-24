@@ -28,9 +28,9 @@
 	}
 
 	reverse_proxy api:8000 {
-		# Above the LLM timeout (60 s) for /v1/ask, if the model is ever turned on.
+		# Above the LLM timeout (SIGHTGUARD_LLM__TIMEOUT_SECONDS, 180 s in production) for /v1/ask.
 		transport http {
-			response_header_timeout 90s
+			response_header_timeout 240s
 		}
 	}
 

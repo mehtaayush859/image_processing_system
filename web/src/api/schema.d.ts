@@ -505,7 +505,7 @@ export interface components {
         AgentRunListOut: {
             /**
              * Enabled
-             * @description False when no language model is configured
+             * @description False when no language model is configured or the agent is turned off
              */
             enabled: boolean;
             /**

@@ -15,6 +15,7 @@ anyone sees an answer:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from sightguard.ids import ULID_PATTERN
@@ -32,6 +33,8 @@ _URL = re.compile(
     r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|\bdata:[a-z]+/|\bjavascript:|\bmailto:)\S*", re.IGNORECASE
 )
 _CITATION = re.compile(rf"\[({ULID_PATTERN})\]")
+# The prompt's source references (context.source_refs), alone or as a list: "[S1]", "[S1, S2]".
+_REFS = re.compile(r"\[(S\d{1,3}(?:\s*,\s*S\d{1,3})*)\]")
 _HTML = re.compile(r"<!--.*?(?:-->|$)|</?[a-z][^<>]*>", re.IGNORECASE | re.DOTALL)
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 # A host with a path (data in the URL) or with a subdomain (data in the name). Two-label names
@@ -94,11 +97,35 @@ def keep_known_citations(text: str, known: frozenset[str]) -> tuple[str, tuple[s
     return text, tuple(dict.fromkeys(m.group(1) for m in _CITATION.finditer(text))), invalid
 
 
-def check(raw: str, source_ids: frozenset[str]) -> CheckedAnswer:
-    """Sanitise, keep only citations of real sources, and fail closed without one."""
+def resolve_refs(text: str, refs: Mapping[str, str]) -> tuple[str, int]:
+    """Replace each ``[S1]`` (or ``[S1, S2]``) with ``[ID]`` citations of the sources it names,
+    dropping references the prompt did not contain: the text and how many were dropped."""
+    invalid = 0
+
+    def resolve(match: re.Match[str]) -> str:
+        nonlocal invalid
+        cited = []
+        for ref in re.split(r"\s*,\s*", match.group(1)):
+            if ref in refs:
+                cited.append(f"[{refs[ref]}]")
+            else:
+                invalid += 1
+        return "".join(cited)
+
+    return _REFS.sub(resolve, text), invalid
+
+
+def check(raw: str, refs: Mapping[str, str]) -> CheckedAnswer:
+    """Sanitise, turn source references into citations of real sources, and fail closed
+    without one. ``refs`` maps the prompt's references to asset IDs (``context.source_refs``)."""
     # Sanitise first, then validate: removing control characters can join junk into a
     # citation-shaped string, and only what is left after sanitising reaches the reader.
-    text, citations, invalid = keep_known_citations(sanitize_answer(raw), source_ids)
+    # The model was shown references only, so any asset ID it wrote came from image text (or
+    # nowhere): drop those before resolving, so only references become citations.
+    text, _, raw_ids = keep_known_citations(sanitize_answer(raw), frozenset())
+    text, bad_refs = resolve_refs(text, refs)
+    text, citations, invalid = keep_known_citations(text, frozenset(refs.values()))
+    invalid += raw_ids + bad_refs
     if not citations or text == NO_ANSWER:
         return not_found(invalid)
     return CheckedAnswer(text, citations, invalid, grounded=True)

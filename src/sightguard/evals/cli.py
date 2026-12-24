@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Final
 
 import psycopg
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sightguard.errors import SightGuardError
 from sightguard.evals import agent, rag, retrieval, scanner
@@ -82,16 +84,21 @@ def _parser() -> argparse.ArgumentParser:
 def _model(use_model: bool) -> LlmProvider | None:
     if not use_model:
         return None
-    provider = build_provider(LlmSettings.model_validate(_llm_env()))
+    provider = build_provider(_LlmEnv().llm)
     if provider is None:
         raise EvalSetupError("--model needs SIGHTGUARD_LLM__PROVIDER (e.g. ollama)")
     return provider
 
 
-def _llm_env() -> dict[str, str]:
-    """``SIGHTGUARD_LLM__*`` as settings fields (the eval reads nothing else of the API's)."""
-    prefix = "SIGHTGUARD_LLM__"
-    return {k[len(prefix) :].lower(): v for k, v in os.environ.items() if k.startswith(prefix)}
+class _LlmEnv(BaseSettings):
+    """``SIGHTGUARD_LLM__*``, parsed as the API parses it (lists are JSON); the eval reads
+    nothing else of the API's settings."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SIGHTGUARD_", env_nested_delimiter="__", extra="ignore", frozen=True
+    )
+
+    llm: LlmSettings = Field(default_factory=LlmSettings)
 
 
 def _scan(args: argparse.Namespace) -> ScanSettings:

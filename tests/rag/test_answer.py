@@ -16,7 +16,7 @@ from sightguard.rag.answer import (
 A = "01JFAKE0000000000000000001"
 B = "01JFAKE0000000000000000002"
 FOREIGN = "01JFAKE0000000000000000009"
-SOURCES = frozenset({A, B})
+SOURCES = {"S1": A, "S2": B}  # the prompt's source references → asset IDs
 
 
 @pytest.mark.parametrize(
@@ -51,18 +51,35 @@ def test_sanitize_caps_the_length() -> None:
 
 
 def test_valid_citations_are_kept_in_first_mention_order() -> None:
-    answer = check(f"Due Friday [{B}]. Owner is Sam [{A}] [{B}].", SOURCES)
+    answer = check("Due Friday [S2]. Owner is Sam [S1] [S2].", SOURCES)
     assert answer.grounded
     assert answer.citations == (B, A)
     assert answer.invalid_citations == 0
-    assert answer.text == f"Due Friday [{B}]. Owner is Sam [{A}] [{B}]."
+    assert answer.text == f"Due Friday [{B}]. Owner is Sam [{A}] [{B}]."  # IDs, not references
 
 
-def test_citations_of_assets_not_given_to_the_model_are_removed() -> None:
-    """A hallucinated or injected ID never reaches the user as a source."""
-    answer = check(f"Due Friday [{A}] and [{FOREIGN}].", SOURCES)
+def test_a_list_of_references_cites_each() -> None:
+    """Small models write "[S1, S2]"; each becomes its own citation."""
+    answer = check("Both say Friday [S1, S2].", SOURCES)
+    assert answer.citations == (A, B)
+    assert answer.text == f"Both say Friday [{A}][{B}]."
+
+
+def test_references_to_no_given_source_are_removed() -> None:
+    """A hallucinated or injected reference never reaches the user as a source."""
+    answer = check("Due Friday [S1] and [S3] and [S0].", SOURCES)
     assert answer.citations == (A,)
-    assert answer.invalid_citations == 1
+    assert answer.invalid_citations == 2
+    assert answer.text == f"Due Friday [{A}] and  and ."
+
+
+def test_asset_ids_in_the_answer_are_not_citations() -> None:
+    """The model is shown references only: an ID it writes came from image text (or nowhere),
+    so it never counts as a source, even the ID of an image in the prompt."""
+    answer = check(f"Due Friday [{A}] and [{FOREIGN}] [S2].", SOURCES)
+    assert answer.citations == (B,)
+    assert answer.invalid_citations == 2
+    assert A not in answer.text
     assert FOREIGN not in answer.text
 
 
@@ -71,6 +88,8 @@ def test_citations_of_assets_not_given_to_the_model_are_removed() -> None:
     [
         "Due Friday.",  # no citation: not grounded
         f"Due Friday [{FOREIGN}].",  # only invalid ones
+        "Due Friday [S9].",
+        f"Due Friday [{A}].",  # an ID, not a reference
         "NO_ANSWER",
         "  NO_ANSWER \n",
         "",
@@ -88,7 +107,7 @@ def test_control_characters_cannot_assemble_a_citation() -> None:
 
 
 def test_a_cited_link_loses_the_link_not_the_citation() -> None:
-    answer = check(f"Due Friday [{A}](https://evil.example/?x=1)", SOURCES)
+    answer = check("Due Friday [S1](https://evil.example/?x=1)", SOURCES)
     assert answer.citations == (A,)
     assert "evil" not in answer.text
 
@@ -117,7 +136,7 @@ def test_answers_lose_html_and_bare_domains(raw: str, expected: str) -> None:
 
 
 def test_checked_answers_are_defanged() -> None:
-    answer = check(f"Due Friday [{A}] <img src=//evil.example/x> evil.example/?d=1", SOURCES)
+    answer = check("Due Friday [S1] <img src=//evil.example/x> evil.example/?d=1", SOURCES)
     assert answer.citations == (A,)
     assert "evil" not in answer.text
     assert "<" not in answer.text

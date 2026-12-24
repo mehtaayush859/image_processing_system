@@ -27,7 +27,11 @@ class AgentWebSettings(AgentSettings):
     """The web agent (M12): the per-run budgets above, plus limits for the whole server.
 
     Read by the API as ``SIGHTGUARD_AGENT__*``; the agent runs only when a model is configured
-    (``SIGHTGUARD_LLM__PROVIDER``)."""
+    (``SIGHTGUARD_LLM__PROVIDER``) and ``enabled`` is true."""
+
+    # Off keeps the agent closed while Ask uses the model (M15: small local models answer
+    # questions well enough but complete few multi-step agent tasks).
+    enabled: bool = True
 
     # Runs doing model or tool work at once, across all users; more are refused as busy.
     max_concurrent_runs: int = Field(default=2, ge=1, le=32)

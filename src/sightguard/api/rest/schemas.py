@@ -325,5 +325,7 @@ class AgentRunOut(BaseModel):
 
 
 class AgentRunListOut(BaseModel):
-    enabled: bool = Field(description="False when no language model is configured")
+    enabled: bool = Field(
+        description="False when no language model is configured or the agent is turned off"
+    )
     items: list[AgentRunOut] = Field(description="Your runs still held in memory, newest first")

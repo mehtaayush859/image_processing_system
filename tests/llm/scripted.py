@@ -14,18 +14,19 @@ from sightguard.errors import ErrorCode, SightGuardError
 from sightguard.llm.provider import ChatMessage, Completion, ToolSpec
 
 SCRIPTED_MODEL = "scripted"
-_SOURCE_ID = re.compile(r'<untrusted_data source="ocr" asset="([^"]+)">')
+_SOURCE_REF = re.compile(r'<untrusted_data source="ocr" ref="([^"]+)">')
 
 
-def source_ids(messages: list[ChatMessage]) -> list[str]:
-    """The asset IDs of the untrusted blocks in the prompt, in order."""
-    return _SOURCE_ID.findall(messages[-1].content)
+def source_refs(messages: list[ChatMessage]) -> list[str]:
+    """The references of the untrusted blocks in the prompt, in order (S1, S2, ...). The prompt
+    holds no asset IDs: a test learns which asset a reference meant from the cited answer."""
+    return _SOURCE_REF.findall(messages[-1].content)
 
 
 def cite_first(messages: list[ChatMessage]) -> str:
     """A well-behaved model: one grounded sentence citing the first source."""
-    ids = source_ids(messages)
-    return f"The answer is in [{ids[0]}]." if ids else "NO_ANSWER"
+    refs = source_refs(messages)
+    return f"The answer is in [{refs[0]}]." if refs else "NO_ANSWER"
 
 
 @dataclass

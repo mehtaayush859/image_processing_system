@@ -94,7 +94,7 @@ export function Agent() {
       {runs.isError && <ErrorAlert error={runs.error} title="Couldn't load the agent" />}
       {runs.data && !runs.data.enabled && (
         <Alert tone="warn" title="The agent isn't available right now">
-          This server has no language model configured.
+          The agent is turned off on this server.
         </Alert>
       )}
       {runs.data?.enabled && (
