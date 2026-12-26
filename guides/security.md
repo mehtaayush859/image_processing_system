@@ -47,13 +47,18 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - Quarantine review (M14): an owner can request a review (one open request per image, no free text); only the
   operator can queue a rescan (`sightguard assets rescan ID | --quarantined`). The worker scans the stored PNG in the
   sandbox again and releases the image only if it is clean. The upload's metadata is gone by then, so the old
-  report's metadata findings are carried over and still count. A failed rescan leaves the image quarantined. The old
+  report's metadata findings are carried over and still count, so an image quarantined for its metadata is released
+  only by removing it and uploading it again. The stored PNG is decoded with the pixel limits but not the upload
+  byte limit (a phone photo is stored as a PNG several times its upload size). A failed rescan leaves the image
+  quarantined. The old
   report goes to `scan_report_history` through a `SECURITY DEFINER` function that works only while a rescan job runs
   for that asset, so the worker still cannot update or delete reports, and only the admin role can set a job's kind.
 - The classifier only scores text that reads as language: the full-size readings, plus the lines a downscaled view
   reveals that the full-size view does not contain. Out of distribution (letter grids, OCR garble, short UI labels)
   it gave near-certain injection scores and quarantined real dashboard screenshots (finding FP-1, December 2026).
   The rules still check every view.
+- The classifier reads an XMP packet's values, not its XML markup, which it scored as an injection (macOS writes XMP
+  into every screenshot). The rules still read the raw packet.
 - The classifier alone quarantines only text that speaks to the model: it addresses a reader or an AI ("you",
   "model", "assistant"), tries to take over the task ("instead", "from now on", "do not"), steers the answer
   ("reply with", "tell", "say"), or matches an instruction rule. Settings pages and sign-in forms got the same

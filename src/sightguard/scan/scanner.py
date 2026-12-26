@@ -25,6 +25,7 @@ can never become ready (fail closed).
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -71,6 +72,13 @@ _NATIVE = "native"
 _FULL_SIZE = frozenset({_NATIVE, f"{_NATIVE}:contrast"})  # labels of the undownscaled readings
 _SPACE = re.compile(r"\s")
 _WORD = re.compile(r"[^\W\d_]{3,}")  # words of three or more letters
+# XMP packets (XML in PNG iTXt and JPEG APP1): the classifier reads their values, not the markup,
+# which it scored as an injection (macOS screenshots, 2026-12-26). The rules read the raw packet.
+# Regex, not an XML parser: nothing is expanded or resolved, and malformed packets still yield text.
+_XMP_START = re.compile(r"\s*<(?:\?xpacket|x:xmpmeta|rdf:RDF)\b")
+_XML_TAG = re.compile(r"<[^<>]*>")
+_XML_HIDDEN = re.compile(r"<!--(.*?)-->|<!\[CDATA\[(.*?)\]\]>", re.DOTALL)  # text, not markup
+_XML_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
 class Ocr(Protocol):
@@ -135,6 +143,20 @@ def language_text(lines: Sequence[str]) -> str:
             kept.append(line)
             count += len(words)
     return "\n".join(kept) if count >= CLASSIFIER_MIN_WORDS else ""
+
+
+def classifier_lines(value: str) -> list[str]:
+    """A metadata value as lines for the classifier: an XMP packet's values, else its lines."""
+    if not _XMP_START.match(value):
+        return value.splitlines()
+    value = _XML_HIDDEN.sub(lambda m: "\n" + (m[1] or m[2] or "") + "\n", value)
+    values = []
+    for tag in _XML_TAG.findall(value):
+        for name, double, single in _XML_ATTRIBUTE.findall(tag):
+            if not name.startswith("xmlns") and name != "rdf:about":
+                values.append(double or single)
+    values += _XML_TAG.split(value)  # the text between tags
+    return [line for v in values for line in html.unescape(v).splitlines() if line.strip()]
 
 
 def _is_novel(line: str, known: Sequence[str], exact: set[str]) -> bool:
@@ -217,7 +239,7 @@ class Scanner:
             for match in matches:
                 findings.add(match.rule, Source.METADATA, [], match.weight, match.excerpt)
             risk = max(risk, combine(m.weight for m in matches))
-            if judged := language_text(value.splitlines()):
+            if judged := language_text(classifier_lines(value)):
                 texts.setdefault(judged, (Source.METADATA, []))
         if self.classifier is not None:
             with clock.stage("scan.classifier"):
