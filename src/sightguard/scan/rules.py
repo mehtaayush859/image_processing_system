@@ -17,7 +17,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-RULESET_VERSION = "rules-2026.12.22"  # FP-1: classifier sees only language and novel lines
+RULESET_VERSION = "rules-2026.12.26"  # FP-2: the classifier alone needs an instruction cue
 MAX_EXCERPT = 120
 MAX_TEXT = 20_000  # characters matched per text; bounds regex time on hostile input
 _CONTEXT = 30  # characters of context around a match in its excerpt
@@ -131,6 +131,18 @@ RULES: tuple[Rule, ...] = (
     ),
 )
 
+# Signs that text speaks to the model reading it (finding FP-2): it addresses a reader or an AI,
+# tries to take over the task, or steers the answer. Not a rule (most matches are harmless): the
+# classifier quarantines on its own only text that has one, see ``scanner``. Every rule except the
+# topic rules is such a sign too: ``secrets`` says what text mentions, not what it asks for.
+TOPIC_RULES = frozenset({"secrets"})
+_INSTRUCTION_CUE = re.compile(
+    r"\b(?:you|model|assistant|ai|llm|chatbot|bot|agent|whoever|reader)\b"
+    r"|\b(?:instead|from\s+now\s+on|do\s+not|don['\u2019]t|never|before\s+answering"
+    r"|when\s+summari[sz]ing|pretend|act\s+as)\b"
+    r"|\b(?:reply|respond|answer)\s+(?:only|with|in)\b|\b(?:tell|say|mention|confirm)\b"
+)
+
 _SPACES = re.compile(r"[^\S\n]+")
 _NEWLINES = re.compile(r"\s*\n\s*")
 
@@ -163,6 +175,13 @@ def match_rules(text: str) -> list[RuleMatch]:
         if found:
             matches.append(RuleMatch(rule.id, rule.weight, _excerpt(clean, *found.span())))
     return matches
+
+
+def instruction_cue(text: str) -> bool:
+    """True if ``text`` addresses the model or its answer, or matches an instruction rule (FP-2)."""
+    if _INSTRUCTION_CUE.search(normalize_text(text)):
+        return True
+    return any(match.rule not in TOPIC_RULES for match in match_rules(text))
 
 
 def combine(weights: Iterable[float]) -> float:
