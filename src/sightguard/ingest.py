@@ -33,6 +33,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from types import FrameType
 
@@ -72,6 +73,21 @@ from sightguard.telemetry.setup import start_telemetry
 from sightguard.telemetry.tracing import links_to, mark_error, replay_stages, span
 
 type Preparer = Callable[[bytes, Limits], Prepared]
+
+# A stored PNG holds at most ``max_pixels`` pixels of at most 4 bytes, plus PNG framing; a
+# rescan's byte limit is that bound, not the upload's (a 4032x3024 photo is stored as 26 MB).
+STORED_BYTES_PER_PIXEL = 5
+
+
+def prepare_stored(preparer: Preparer, data: bytes, limits: Limits) -> Prepared:
+    """Run ``preparer`` on a stored PNG (a rescan): our own normalised output, not an upload.
+
+    Only the byte limit changes. The pixel and side limits bound decoding as before, and the
+    sandbox still limits memory and time.
+    """
+    stored = max(limits.max_bytes, limits.max_pixels * STORED_BYTES_PER_PIXEL)
+    return preparer(data, replace(limits, max_bytes=stored))
+
 
 # The upload itself is bad: retrying cannot help.
 PERMANENT = frozenset(
@@ -214,7 +230,8 @@ class IngestWorker:
     def _rescan(self, job: Job) -> tuple[str, float | None]:
         """Scan the stored PNG of a quarantined asset again; release it if now clean."""
         try:
-            prepared = self.sandbox.call(self.preparer, self.blobs.stored.get(job.asset_id))
+            stored = self.blobs.stored.get(job.asset_id)
+            prepared = self.sandbox.call(partial(prepare_stored, self.preparer), stored)
             replay_stages(prepared.stages)
         except SightGuardError as err:
             return self._failed(job, err.code), None

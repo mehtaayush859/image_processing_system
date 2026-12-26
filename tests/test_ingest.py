@@ -11,7 +11,7 @@ import json
 import secrets
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import psycopg
@@ -526,6 +526,21 @@ def test_a_clean_rescan_releases_indexes_and_keeps_the_old_report(
     assert job_row(admin, asset_id) == ("done", 1, None, False)
     assert rescan_audits(admin, asset_id) == ["released"]
     assert ingest_audits(admin, asset_id) == ["quarantined"]
+
+
+def test_a_rescan_reads_a_stored_png_larger_than_the_upload_limit(
+    app_db: Database, worker_db: Database, blobs: AssetBlobs, admin: psycopg.Connection, owner: str
+) -> None:
+    """A phone JPEG is stored as a PNG several times its size (26 MB in production): the rescan
+    decodes our own stored PNG, so the upload byte limit must not apply; the pixel limits do."""
+    asset_id = quarantined(app_db, worker_db, blobs, owner)
+    small = replace(LIMITS, max_bytes=len(blobs.stored.get(asset_id)) - 1)
+    assert queue_rescan(admin, asset_id)
+    assert make_worker(worker_db, blobs, sandbox=Sandbox(small)).run_once()
+    record = asset(app_db, owner, asset_id)
+    assert record is not None
+    assert record.status == "ready"
+    assert rescan_audits(admin, asset_id) == ["released"]
 
 
 def test_a_rescan_that_still_finds_injection_keeps_it_quarantined(
