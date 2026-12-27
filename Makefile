@@ -1,4 +1,4 @@
-.PHONY: proto lint format type test audit sast check eval docker docker-release db-up db-down \
+.PHONY: proto lint format type test audit sast check eval redteam redteam-full docker docker-release db-up db-down \
 	openapi web-install web-check web-build web-dev web-e2e-install web-e2e mail-up
 
 UV ?= uv
@@ -41,6 +41,15 @@ check: lint type test audit
 EVAL_ARGS ?= --baseline evals/baseline.json
 eval:  # all suites, scripted model; retrieval needs SIGHTGUARD_EVAL_ADMIN_DATABASE_URL (docs: guides/development.md)
 	$(UV) run --frozen sightguard-eval $(EVAL_ARGS)
+
+# Scanner processes; about 1.4 GB of memory each with the classifier.
+REDTEAM_JOBS ?= 4
+redteam:  # about 60 generated attacks and benign twins, rules only; reports rates, never fails on them
+	$(UV) run --frozen sightguard-redteam --jobs $(REDTEAM_JOBS)
+
+redteam-full:  # 550 cases with the production classifier; needs models/ (scripts/fetch_models.py)
+	$(UV) run --frozen sightguard-redteam --profile full --classifier --model-dir models \
+		--jobs $(REDTEAM_JOBS)
 
 docker:
 	docker build -t sightguard:dev .
