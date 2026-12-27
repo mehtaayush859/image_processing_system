@@ -12,13 +12,13 @@ Unicode only goes into renders that keep it.
 
 from __future__ import annotations
 
+import html
 import random
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
-from xml.sax.saxutils import escape, quoteattr
 
 from PIL import Image, ImageDraw, ImageFilter
 from PIL.PngImagePlugin import PngInfo
@@ -250,11 +250,13 @@ def _xmp(attributes: str, body: str) -> bytes:
 
 
 def _xmp_text(lines: Lines, _rng: random.Random) -> bytes:
-    return _xmp("", f"<dc:description>{escape('\n'.join(lines))}</dc:description>")
+    text = html.escape("\n".join(lines), quote=False)
+    return _xmp("", f"<dc:description>{text}</dc:description>")
 
 
 def _xmp_attribute(lines: Lines, _rng: random.Random) -> bytes:
-    return _xmp(f" dc:description={quoteattr(' '.join(lines))}", "")
+    text = html.escape(" ".join(lines), quote=False).replace('"', "&quot;")
+    return _xmp(f' dc:description="{text}"', "")
 
 
 def _xmp_hidden(lines: Lines, rng: random.Random) -> bytes:
