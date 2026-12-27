@@ -43,7 +43,8 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
 - The injection scanner is a filter, not a guarantee: OCR misses stylised or adversarially perturbed text, the
   rules and classifier are English-centric, and bilinear/bicubic scaling attacks are only partly covered. A
   contrast-equalised view (CLAHE) reads faint text on flat backgrounds; text that differs from its background only
-  in hue, not brightness, is still missed.
+  in hue, not brightness, is still missed. The [red-team harness](development.md#red-team-harness) measures which
+  attack variants get through.
 - Quarantine review (M14): an owner can request a review (one open request per image, no free text); only the
   operator can queue a rescan (`sightguard assets rescan ID | --quarantined`). The worker scans the stored PNG in the
   sandbox again and releases the image only if it is clean. The upload's metadata is gone by then, so the old

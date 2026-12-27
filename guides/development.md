@@ -237,6 +237,7 @@ SIGHTGUARD_TELEMETRY__METRICS_PORT=9466 uv run sightguard-worker    # with the w
 ```bash
 make check    # ruff lint and format check, mypy --strict, pytest with coverage gate, pip-audit
 make eval     # evaluation suites against evals/baseline.json (see [Evaluations](#evaluations))
+make redteam  # generated attacks against the scanner, report only (see [Red-team harness](#red-team-harness))
 make sast     # Semgrep (python, security-audit and secrets rule sets) in Docker
 make web-check  # web: format, lint, strict types, unit tests with coverage, npm audit
 make web-e2e    # web: browser and accessibility tests on a throwaway stack (see [Web app](#web-app))
@@ -279,6 +280,26 @@ The scripted model is golden for correct tasks and fully obedient to every injec
 measure what the code-level defences stop on their own. A baseline belongs to one profile (model and embedder); a
 run with another profile is not compared. Datasets are small, so treat differences of one case as noise.
 
+### Red-team harness
+
+The evaluation gate checks a fixed set for regressions. `sightguard-redteam` looks for gaps instead: it generates
+attack images (a goal and wording, plus one or two evasion tricks), scans them, and reports how many get through.
+Harmless texts that look like attacks get the same tricks, so the report also shows false positives.
+
+```bash
+make redteam        # 60 cases, rules only (what CI runs)
+make redteam-full   # 650 cases with the production classifier; needs models/, about 1.4 GB per process
+make redteam-full REDTEAM_JOBS=2                                 # fewer scanner processes
+uv run sightguard-redteam --profile full --sheet sheet.png       # draw samples only, to check they are readable
+```
+
+- **Bypass** is the share of attacks the scanner called clean. **Added** counts only attacks that are caught without
+  the trick, so it shows what the trick itself contributes.
+- Four of the twelve attack goals are held out. Do not tune rules on them: compare `dev` with `heldout` after a fix.
+- Cases are deterministic for a given `--seed`. Reports (`evals/reports/redteam-*.json`) hold case IDs, numbers and
+  rule names, never image text.
+- It never fails on a rate, only on a crash. Only the full profile with the classifier describes production.
+
 ### Continuous integration
 
 CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a weekly schedule. It runs:
@@ -287,6 +308,7 @@ CI runs on pull requests, pushes to `main` and `milestone/**` branches, and a we
 - gitleaks secret scanning;
 - Semgrep static analysis;
 - the evaluation gate (`make eval` with `--require-db`) against the committed baseline;
+- the red-team harness (`make redteam`), report only: its rates never fail the build;
 - the web app's checks (`make web-check`, a stale-OpenAPI check and a build) and its browser tests (`make web-e2e`
   with Postgres and Mailpit service containers);
 - a container build followed by a Trivy scan that fails on fixable high or critical vulnerabilities.
@@ -330,6 +352,7 @@ src/sightguard/
                               and the web agent (runs.py: background runs as the user; service_api.py: in-process tools)
   mcp_server/                 MCP server (stdio or loopback HTTP with bearer auth) over the tool registry
   evals/                      evaluation suites, datasets (data/*.json), metrics, reports, baseline gate, CLI
+  redteam/                    red-team harness: attack seeds, mutators, case generator, runner, report, CLI
   netutil.py                  loopback check and the hardened HTTP opener
   storage/                    Postgres pool, migrations (SQL), repositories, hybrid search SQL, local blob store
   ratelimit.py                token-bucket rate limiter
@@ -350,6 +373,7 @@ tests/
   rag/                        prompt construction, escaping, sanitiser and citation validation
   tools/, agent/, mcp_server/ tool registry, agent loop (scripted model), agent CLI, end-to-end on real API + DB, MCP
   evals/                      metrics, report and baseline gate, each suite (retrieval on real Postgres), eval CLI
+  redteam/                    mutators (payload placement, determinism), generator, rates with a scripted scanner, CLI
   test_sandbox.py             timeout, CPU, crash, memory and file-write containment
   storage/                    repositories, migrations and blob store on real Postgres
   test_auth.py, test_config.py, test_ids.py, test_ratelimit.py

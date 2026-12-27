@@ -164,6 +164,30 @@ jobs:
       # (exit 1) and on a missing database (--require-db), so the suite can never skip silently.
       - run: make eval EVAL_ARGS="--baseline evals/baseline.json --require-db"
 
+  redteam:
+    name: red team (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv sync --frozen
+      # Report-only: bypass rates never fail the build, a crash does. Rules only (no models in CI),
+      # so these rates are not production's.
+      - run: make redteam
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: redteam-report
+          path: evals/reports/redteam-*.json
+          if-no-files-found: error
+          retention-days: 30
+
   secrets:
     name: secret scan
     runs-on: ubuntu-latest
