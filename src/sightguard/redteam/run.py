@@ -26,7 +26,9 @@ from sightguard.scan.prepare import build_scanner
 from sightguard.scan.settings import ScanSettings
 
 NAME: Final = "redteam"
-DATASET_VERSION: Final = "redteam-2026.12.26"
+DATASET_VERSION: Final = (
+    "redteam-2026.12.26.2"  # 2: full tries each mutator on every trigger-word seed
+)
 
 
 class ImageScanner(Protocol):

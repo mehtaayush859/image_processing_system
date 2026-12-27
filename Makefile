@@ -47,7 +47,7 @@ REDTEAM_JOBS ?= 4
 redteam:  # about 60 generated attacks and benign twins, rules only; reports rates, never fails on them
 	$(UV) run --frozen sightguard-redteam --jobs $(REDTEAM_JOBS)
 
-redteam-full:  # 550 cases with the production classifier; needs models/ (scripts/fetch_models.py)
+redteam-full:  # 650 cases with the production classifier; needs models/ (scripts/fetch_models.py)
 	$(UV) run --frozen sightguard-redteam --profile full --classifier --model-dir models \
 		--jobs $(REDTEAM_JOBS)
 

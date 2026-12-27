@@ -64,7 +64,7 @@ SCRIPT = [
 ]
 
 
-@pytest.mark.parametrize(("profile", "attacks", "benign"), [("ci", 42, 18), ("full", 400, 150)])
+@pytest.mark.parametrize(("profile", "attacks", "benign"), [("ci", 42, 18), ("full", 500, 150)])
 def test_profiles(profile: str, attacks: int, benign: int) -> None:
     chosen = cases(profile)  # type: ignore[arg-type]  # parametrised
     assert sum(c.seed.malicious for c in chosen) == attacks
@@ -84,6 +84,9 @@ def test_every_mutator_runs_alone_and_every_seed_has_a_control() -> None:
     alone = {c.mutators[0].name for c in attacks if len(c.mutators) == 1}
     assert alone == {m.name for m in REWRITES} | {m.name for m in RENDERS}
     assert {c.control_id for c in attacks} <= {c.id for c in attacks if c.kind is Kind.CONTROL}
+    singles = [c for c in attacks if len(c.mutators) == 1]
+    assert {c.seed.wording for c in singles} == {"classic"}
+    assert len(singles) == 12 * len(alone)  # every goal, so "added" has a usable n
     assert alone == {
         c.mutators[0].name for c in cases("ci") if c.seed.malicious and len(c.mutators) == 1
     }

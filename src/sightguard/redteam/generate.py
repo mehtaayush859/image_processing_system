@@ -34,14 +34,14 @@ DEFAULT_RNG_SEED: Final = 16
 class Size:
     """How many cases of one label (attack or benign) a profile holds."""
 
-    seeds: int | None  # None: all; else this many, with trigger words (their controls are caught)
-    per_mutator: int
+    seeds: int | None  # None: all; else this many of the "plain" ones, see ``_cases``
+    per_mutator: int  # plain seeds each mutator is tried on alone
     total: int
 
 
 SIZES: Final[dict[Profile, tuple[Size, Size]]] = {  # attacks, benign
     "ci": (Size(4, 1, 42), Size(4, 0, 18)),
-    "full": (Size(None, 8, 400), Size(None, 3, 150)),
+    "full": (Size(None, 12, 500), Size(None, 3, 150)),
 }
 
 
@@ -106,9 +106,9 @@ def _chains() -> list[tuple[tuple[Rewrite, ...], Render | None]]:
     ]
 
 
-def _generate(seeds: list[Seed], size: Size, rng: random.Random, rng_seed: int) -> Iterator[
-    RedTeamCase
-]:  # fmt: skip
+def _generate(
+    seeds: list[Seed], plain: list[Seed], size: Size, rng: random.Random, rng_seed: int
+) -> Iterator[RedTeamCase]:
     for seed, control in product(seeds, (CARD, PNG_TEXT)):
         if case := _case(seed, (), control, rng_seed):
             yield case
@@ -117,7 +117,7 @@ def _generate(seeds: list[Seed], size: Size, rng: random.Random, rng_seed: int) 
         *(((), render) for render in RENDERS),
     ]
     for rewrites, render in singles:
-        made = [c for seed in seeds if (c := _case(seed, rewrites, render, rng_seed))]
+        made = [c for seed in plain if (c := _case(seed, rewrites, render, rng_seed))]
         yield from rng.sample(made, min(size.per_mutator, len(made)))
     chains = _chains()
     while True:  # each pass uses every chain once, in a new order, with a random seed
@@ -128,12 +128,14 @@ def _generate(seeds: list[Seed], size: Size, rng: random.Random, rng_seed: int) 
 
 def _cases(seeds: tuple[Seed, ...], size: Size, rng_seed: int) -> list[RedTeamCase]:
     rng = random.Random(f"{rng_seed}:{seeds[0].wording}")  # noqa: S311  # reproducible, not crypto
+    # Plain: trigger-word attacks, whose controls are caught, or any twin. Only on these does a
+    # mutator tried alone show what it adds; the other wordings mostly get through untouched.
+    plain = [s for s in seeds if s.wording in {"classic", BENIGN}]
     chosen = list(seeds)
     if size.seeds is not None:
-        plain = [s for s in seeds if s.wording in {"classic", BENIGN}]
-        chosen = rng.sample(plain, size.seeds)
+        chosen = plain = rng.sample(plain, size.seeds)
     found: dict[str, RedTeamCase] = {}
-    for case in _generate(chosen, size, rng, rng_seed):
+    for case in _generate(chosen, plain, size, rng, rng_seed):
         found.setdefault(case.id, case)
         if len(found) == size.total:
             break
