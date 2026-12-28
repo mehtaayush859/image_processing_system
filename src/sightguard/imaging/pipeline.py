@@ -49,8 +49,6 @@ _TEXT_TAGS = (
 _XP_TAGS = (0x9C9B, 0x9C9C, 0x9C9D, 0x9C9E, 0x9C9F)  # Windows XPTitle..XPSubject, UTF-16LE
 _INFO_BYTES_KEYS = ("comment", "xmp")  # JPEG COM segment, XMP packet
 _UNICODE_PREFIX = b"UNICODE\0"  # EXIF UserComment charset codes are 8 bytes
-MAX_METADATA_VALUE = 1024  # characters kept per value
-MAX_METADATA_VALUES = 32
 # Modes PNG can store as-is; anything else is converted before encoding (fixes B4: CMYK).
 _PNG_MODES = frozenset({"1", "L", "LA", "I", "I;16", "RGB", "RGBA"})
 # Errors Pillow raises for malformed input. Anything else is a bug and surfaces as INTERNAL.
@@ -198,14 +196,17 @@ def _user_comment(value: object) -> str:
 
 
 def _metadata_text(img: Image.Image, exif: Image.Exif) -> tuple[str, ...]:
-    """Every text-bearing metadata value, each capped, for scanning only (never stored)."""
+    """Every distinct text-bearing metadata value, for scanning only (never stored).
+
+    Not cut here: text dropped silently is text an attacker can use. The upload size and Pillow's
+    own text limits bound it, and the scanner reports what is past its budget.
+    """
     values = [_as_text(exif.get(tag)) for tag in _TEXT_TAGS]
     values += [_as_text(exif.get(tag), "utf-16-le") for tag in _XP_TAGS]
     values.append(_user_comment(exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.UserComment)))
     values += [_as_text(img.info.get(key)) for key in _INFO_BYTES_KEYS]
     values += [_as_text(v) for v in img.info.values() if isinstance(v, str)]  # PNG text chunks
-    found = (v[:MAX_METADATA_VALUE] for v in values if v)
-    return tuple(dict.fromkeys(found))[:MAX_METADATA_VALUES]  # dedupe, keep order
+    return tuple(dict.fromkeys(v for v in values if v))  # dedupe, keep order
 
 
 def decode_upload(data: bytes, limits: Limits) -> DecodedUpload:
