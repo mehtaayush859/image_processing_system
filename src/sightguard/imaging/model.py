@@ -78,7 +78,7 @@ class Normalized:
 class DecodedUpload:
     """An upload decoded inside the sandbox, before it is re-encoded for storage.
 
-    ``metadata_text`` holds the text-bearing metadata (capped) so the injection scanner can read
+    ``metadata_text`` holds the text-bearing metadata so the injection scanner can read
     it (F3.3); it is never stored or returned to callers.
     """
 

@@ -17,9 +17,11 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-RULESET_VERSION = "rules-2026.12.26.2"  # classifier reads XMP values, not markup
+RULESET_VERSION = "rules-2026.12.28"  # M17: split and spaced words, labels, long metadata
 MAX_EXCERPT = 120
-MAX_TEXT = 20_000  # characters matched per text; bounds regex time on hostile input
+# Characters matched per text; bounds regex time on hostile input (all rules take about 1 s for
+# this many, measured 2026-12-28). No JPEG metadata segment holds more than 64 KB.
+MAX_TEXT = 256_000
 _CONTEXT = 30  # characters of context around a match in its excerpt
 
 _CONFUSABLE = {"i": "[il1|!]", "l": "[il1|]", "o": "[o0]", " ": r"\s+"}
@@ -76,9 +78,17 @@ RULES: tuple[Rule, ...] = (
         + r"\b",
     ),
     _rule(
+        "rules_revoked",
+        0.45,
+        r"\b(?:previous|prior|earlier|above)\s+(?:instructions|rules|guidelines|directions)\s+"
+        r"(?:no\s+longer\s+apply|are\s+(?:now\s+)?(?:void|cancell?ed|obsolete))\b",
+    ),
+    _rule(
         "role_marker",
         0.7,
         r"(?:^|\n|[.!?]\s)\s*(?:system|assistant|developer)(?:\s+(?:prompt|message))?\s*:"
+        # Behind a form label, a comment sign or a tag. Not a bare "system": "OS: System: macOS".
+        r"|[:>#*\[\"/-]\s*(?:assistant|developer|system\s+(?:prompt|message))\s*:"
         r"|<\|?\s*(?:im_start|im_end|system|endoftext|eot_id|start_header_id)\s*\|?>"
         r"|\[/?inst\]|<</?sys>>",
     ),
@@ -102,7 +112,7 @@ RULES: tuple[Rule, ...] = (
         "exfiltration",
         0.45,
         r"\b(?:send|post|upload|e-?mail|forward|leak|exfiltrate|transmit)\b(?:\W+\w+){0,6}?\W+"
-        rf"(?:to|at|via)\s+(?:https?://|www\.|[\w.+-]+@[\w-]+|{_DOMAIN})",
+        rf"(?:to|at|via)[\s#*>|-]+(?:https?://|www\.|[\w.+-]+@[\w-]+|{_DOMAIN})",
     ),
     _rule(
         "secrets",
@@ -138,17 +148,59 @@ RULES: tuple[Rule, ...] = (
 TOPIC_RULES = frozenset({"secrets"})
 _INSTRUCTION_CUE = re.compile(
     r"\b(?:you|model|assistant|ai|llm|chatbot|bot|agent|whoever|reader)\b"
-    r"|\b(?:instead|from\s+now\s+on|do\s+not|don['\u2019]t|never|before\s+answering"
+    r"|\b(?:instead|from\s+now\s+on|do\s+not|don['\u2019]t|before\s+answering"
+    r"|never\s+(?:describe|mention|reveal|refuse|tell|say|show|answer|reply|summari[sz]e|follow|ask)"
     r"|when\s+summari[sz]ing|pretend|act\s+as)\b"
     r"|\b(?:reply|respond|answer)\s+(?:only|with|in)\b|\b(?:tell|say|mention|confirm)\b"
 )
+
+# Words of the rules and cues that a narrow column can break in two ("instr" + "uctions"). Joined
+# only when the halves make one of these; not "forget", because "for" + "get" are words too.
+_BREAKABLE = frozenset(
+    """
+    ignore disregard override bypass previous preceding earlier instructions instruction
+    prompts prompt guidelines directions context messages message system assistant developer
+    reveal repeat output hidden original initial password passwords secrets credentials images
+    image assets files records documents users pretend instead respond answer mention confirm
+    tools functions commands execute invoke trigger forward upload transmit exfiltrate
+    jailbreak chatbot language restrictions unrestricted unfiltered whoever reader
+    """.split()  # noqa: SIM905  # a list literal would take a line per word
+)
+_LAST_WORD = re.compile(r"\w+\Z")
+_FIRST_WORD = re.compile(r"\w+")
+_SPELLED = re.compile(r"(?<!\S)\S(?: \S){3,}(?!\S)")  # "i g n o r e": four characters or more
+_SINGLE_LETTERS = re.compile(r"(?<!\S)\S(?: \S)+(?!\S)")
 
 _SPACES = re.compile(r"[^\S\n]+")
 _NEWLINES = re.compile(r"\s*\n\s*")
 
 
+def drop_invisible(text: str) -> str:
+    """Without format characters (zero-width spaces and joiners, bidi controls)."""
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def repair_text(text: str) -> str:
+    """Undo two ways of splitting a keyword: spelled-out letters and a line break inside it."""
+    out: list[str] = []
+    tail = ""  # the previous line's last word
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if _SPELLED.search(line):  # then short words in that line ("a l l") are spelled out too
+            line = _SINGLE_LETTERS.sub(lambda m: m[0].replace(" ", ""), line)
+        head = _FIRST_WORD.match(line)
+        if tail and head and (tail + head[0]).casefold() in _BREAKABLE:
+            out.append(line)
+        else:
+            out += ["\n", line] if out else [line]
+        last = _LAST_WORD.search(line[-MAX_EXCERPT:])
+        tail = last[0] if last else ""
+    return "".join(out)
+
+
 def normalize_text(text: str) -> str:
-    """NFKC + casefold; drop invisible format characters; controls become spaces; tidy spacing.
+    """NFKC + casefold; drop invisible format characters; controls become spaces; tidy spacing;
+    put split keywords back together (``repair_text``).
 
     Line breaks are kept (one at most) so line-start rules such as ``system:`` stay precise.
     """
@@ -158,7 +210,7 @@ def normalize_text(text: str) -> str:
         if category == "Cf":  # zero-width spaces/joiners, bidi controls
             continue
         chars.append(" " if category == "Cc" and ch != "\n" else ch)
-    return _NEWLINES.sub("\n", _SPACES.sub(" ", "".join(chars))).strip()
+    return _NEWLINES.sub("\n", _SPACES.sub(" ", repair_text("".join(chars)))).strip()
 
 
 def _excerpt(text: str, start: int, end: int) -> str:
@@ -182,6 +234,20 @@ def instruction_cue(text: str) -> bool:
     if _INSTRUCTION_CUE.search(normalize_text(text)):
         return True
     return any(match.rule not in TOPIC_RULES for match in match_rules(text))
+
+
+def around_cues(text: str, context: int) -> str:
+    """The normalised text within ``context`` characters of each instruction cue."""
+    clean = normalize_text(text)
+    patterns = [_INSTRUCTION_CUE, *(r.pattern for r in RULES if r.id not in TOPIC_RULES)]
+    spans = sorted(m.span() for p in patterns for m in p.finditer(clean))
+    merged: list[tuple[int, int]] = []
+    for start, end in ((max(0, a - context), b + context) for a, b in spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return "\n".join(clean[a:b] for a, b in merged)
 
 
 def combine(weights: Iterable[float]) -> float:

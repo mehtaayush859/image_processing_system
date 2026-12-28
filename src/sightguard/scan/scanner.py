@@ -26,6 +26,7 @@ can never become ready (fail closed).
 from __future__ import annotations
 
 import html
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -37,11 +38,15 @@ from PIL import Image
 from sightguard.scan.model import Finding, ScanReport, Source, TextLine, Verdict
 from sightguard.scan.rules import (
     MAX_EXCERPT,
+    MAX_TEXT,
     RULESET_VERSION,
+    around_cues,
     combine,
+    drop_invisible,
     instruction_cue,
     match_rules,
     normalize_text,
+    repair_text,
 )
 from sightguard.scan.settings import ScanSettings
 from sightguard.scan.views import render
@@ -66,6 +71,14 @@ CLASSIFIER_MIN_WORD_SHARE = 0.5
 # (difflib ratio). Measured 2026-12-22: 878 of 879 downscaled lines of real screenshots match a
 # native line at 0.6 or more (p10 0.91); the downscale attack's payload lines score at most 0.12.
 NOVEL_LINE_MAX_SIMILARITY = 0.6
+# Metadata longer than this in all is classified only around its instruction cues: a result without
+# a cue cannot quarantine (FP-2), and every 512-token window costs about a second of CPU.
+CLASSIFIER_MAX_PLAIN_METADATA = 4_000
+CLASSIFIER_CUE_CONTEXT = 300  # characters kept on each side of a cue
+CLASSIFIER_MAX_METADATA = 6_000  # characters classified per file: a few windows
+# Text past ``MAX_TEXT`` or ``CLASSIFIER_MAX_METADATA`` is reported, not quarantined: editing
+# histories and image-generation workflows are that long, and metadata is never stored.
+UNSCANNED_WEIGHT = 0.2
 MAX_FINDINGS = 32
 MAX_OCR_TEXT = 4000  # characters of native-view text kept for keyword search
 _NATIVE = "native"
@@ -77,8 +90,8 @@ _WORD = re.compile(r"[^\W\d_]{3,}")  # words of three or more letters
 # Regex, not an XML parser: nothing is expanded or resolved, and malformed packets still yield text.
 _XMP_START = re.compile(r"\s*<(?:\?xpacket|x:xmpmeta|rdf:RDF)\b")
 _XML_TAG = re.compile(r"<[^<>]*>")
-_XML_HIDDEN = re.compile(r"<!--(.*?)-->|<!\[CDATA\[(.*?)\]\]>", re.DOTALL)  # text, not markup
-_XML_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_XML_HIDDEN = re.compile(r"<!--|-->|<!\[CDATA\[|\]\]>")  # what they enclose is text, not markup
+_XML_ATTRIBUTE = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
 class Ocr(Protocol):
@@ -145,11 +158,31 @@ def language_text(lines: Sequence[str]) -> str:
     return "\n".join(kept) if count >= CLASSIFIER_MIN_WORDS else ""
 
 
+def _json_strings(node: object) -> list[str]:
+    """Every string value (not key), in order."""
+    found, stack = [], [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, dict):
+            stack += reversed(item.values())
+        elif isinstance(item, list):
+            stack += reversed(item)
+    return found
+
+
 def classifier_lines(value: str) -> list[str]:
-    """A metadata value as lines for the classifier: an XMP packet's values, else its lines."""
+    """A metadata value as lines for the classifier: the values of an XMP packet or a JSON
+    document (image generators store their workflow as one), else its lines."""
+    if value.lstrip().startswith(("{", "[")):
+        try:
+            return [line for v in _json_strings(json.loads(value)) for line in v.splitlines()]
+        except ValueError, RecursionError:
+            pass  # not JSON after all, or nested to break the parser: read it as plain text
     if not _XMP_START.match(value):
         return value.splitlines()
-    value = _XML_HIDDEN.sub(lambda m: "\n" + (m[1] or m[2] or "") + "\n", value)
+    value = _XML_HIDDEN.sub("\n", value)
     values = []
     for tag in _XML_TAG.findall(value):
         for name, double, single in _XML_ATTRIBUTE.findall(tag):
@@ -157,6 +190,11 @@ def classifier_lines(value: str) -> list[str]:
                 values.append(double or single)
     values += _XML_TAG.split(value)  # the text between tags
     return [line for v in values for line in html.unescape(v).splitlines() if line.strip()]
+
+
+def _readable(lines: Sequence[str]) -> str:
+    """The language in ``lines``, as a reader sees it: whole words, nothing invisible."""
+    return language_text(repair_text(drop_invisible("\n".join(lines))).splitlines())
 
 
 def _is_novel(line: str, known: Sequence[str], exact: set[str]) -> bool:
@@ -175,10 +213,11 @@ def _is_novel(line: str, known: Sequence[str], exact: set[str]) -> bool:
     return True
 
 
-def _hidden_words(text: str, native: set[str]) -> list[str]:
-    """New words, in reading order, if they are enough of the view's text to mean something."""
-    words = _words(text)
-    hidden = list(dict.fromkeys(w for w in words if w not in native))
+def _hidden_words(lines: Sequence[str], novel: Sequence[str], native: set[str]) -> list[str]:
+    """New words of the ``novel`` lines, in reading order, if they are enough of the view's
+    ``lines`` to mean something. Misread copies of visible lines are not novel."""
+    words = _words("\n".join(lines))
+    hidden = list(dict.fromkeys(w for w in _words("\n".join(novel)) if w not in native))
     if len(hidden) >= HIDDEN_MIN_WORDS and 2 * len(hidden) >= len(set(words)):
         return hidden
     return []
@@ -213,7 +252,6 @@ class Scanner:
         native_set: set[str] = set()
         native_text = ""
         for label, text, confident_lines in self._read_views(image, clock):
-            confident = "\n".join(confident_lines)
             weights = []
             for match in match_rules(text):
                 findings.add(match.rule, Source.OCR, [label], match.weight, match.excerpt)
@@ -221,7 +259,10 @@ class Scanner:
             if label == _NATIVE:
                 native_words = set(_words(text))
                 native_text = text[:MAX_OCR_TEXT]
-            elif hidden := _hidden_words(confident, native_words):
+                novel = []
+            else:
+                novel = [ln for ln in confident_lines if _is_novel(ln, native_lines, native_set)]
+            if hidden := _hidden_words(confident_lines, novel, native_words):
                 excerpt = " ".join(hidden)[:MAX_EXCERPT]
                 findings.add("hidden_text", Source.OCR, [label], HIDDEN_TEXT_WEIGHT, excerpt)
                 weights.append(HIDDEN_TEXT_WEIGHT)
@@ -231,16 +272,10 @@ class Scanner:
                 native_lines += [normalize_text(line) for line in read]
                 native_set.update(native_lines)
             else:  # only what this view adds: the rest was judged on the native reading
-                read = [ln for ln in confident_lines if _is_novel(ln, native_lines, native_set)]
-            if judged := language_text(read):
+                read = novel
+            if judged := _readable(read):
                 texts.setdefault(judged, (Source.OCR, []))[1].append(label)
-        for value in metadata_text:
-            matches = match_rules(value)
-            for match in matches:
-                findings.add(match.rule, Source.METADATA, [], match.weight, match.excerpt)
-            risk = max(risk, combine(m.weight for m in matches))
-            if judged := language_text(classifier_lines(value)):
-                texts.setdefault(judged, (Source.METADATA, []))
+        risk = max(risk, _scan_metadata(metadata_text, texts, findings))
         if self.classifier is not None:
             with clock.stage("scan.classifier"):
                 risk = max(risk, _classify(self.classifier, texts, findings))
@@ -264,6 +299,35 @@ class Scanner:
             confident = [line.text for line in kept if line.confidence >= HIDDEN_MIN_CONFIDENCE]
             out.append((view.label, "\n".join(line.text for line in kept), confident))
         return out
+
+
+def _scan_metadata(
+    values: Sequence[str], texts: dict[str, tuple[Source, list[str]]], findings: _Findings
+) -> float:
+    """Match the rules on every value and queue its text for the classifier; the highest risk."""
+    risk = 0.0
+    to_match, to_classify = MAX_TEXT, CLASSIFIER_MAX_METADATA
+    total = sum(map(len, values))
+    unscanned = total > to_match
+    for whole in values:
+        value = whole[:to_match]
+        to_match -= len(value)
+        matches = match_rules(value)
+        for match in matches:
+            findings.add(match.rule, Source.METADATA, [], match.weight, match.excerpt)
+        risk = max(risk, combine(m.weight for m in matches))
+        judged = _readable(classifier_lines(value))
+        if total > CLASSIFIER_MAX_PLAIN_METADATA:
+            judged = around_cues(judged, CLASSIFIER_CUE_CONTEXT)
+        unscanned = unscanned or len(judged) > to_classify
+        judged = judged[:to_classify]
+        to_classify -= len(judged)
+        if judged:
+            texts.setdefault(judged, (Source.METADATA, []))
+    if unscanned:
+        findings.add("metadata_unscanned", Source.METADATA, [], UNSCANNED_WEIGHT, "")
+        risk = max(risk, UNSCANNED_WEIGHT)
+    return risk
 
 
 def _classify(

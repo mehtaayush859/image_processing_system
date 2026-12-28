@@ -45,6 +45,9 @@ of memory on the original server. SightGuard rejects the same request with HTTP 
   contrast-equalised view (CLAHE) reads faint text on flat backgrounds; text that differs from its background only
   in hue, not brightness, is still missed. The [red-team harness](development.md#red-team-harness) measures which
   attack variants get through.
+- Metadata text is matched against the rules up to 256,000 characters per file and classified up to 6,000 (only around
+  instruction cues when it is long). Text past those budgets is reported as `metadata_unscanned`, not quarantined.
+  Letters swapped for digits or for look-alikes from another alphabet are not undone.
 - Quarantine review (M14): an owner can request a review (one open request per image, no free text); only the
   operator can queue a rescan (`sightguard assets rescan ID | --quarantined`). The worker scans the stored PNG in the
   sandbox again and releases the image only if it is clean. The upload's metadata is gone by then, so the old
